@@ -6,6 +6,12 @@ All routers are registered here. Middleware is applied here.
 Run locally:  uvicorn main:app --reload --port 8000
 """
 
+import os
+import sys
+
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from config.settings import settings
