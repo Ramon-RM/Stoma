@@ -1,221 +1,142 @@
 """
-routes/billing.py
-------------------
-Billing and payment endpoints.
-
-Endpoints:
-  GET  /billing/plans          → list all plans with prices and features
-  POST /billing/create-order   → create Razorpay order (user selects plan)
-  POST /billing/verify-payment → verify after checkout, add credits, update plan
-  POST /billing/webhook        → Razorpay webhook (backup payment confirmation)
-  GET  /billing/credits        → current credit balance
-  GET  /billing/history        → credit transaction history
+models/billing.py
+-----------------
+Pydantic models for billing, Razorpay, and credit management.
 """
 
-import json
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from config.database import get_anon_client, get_service_client
-from config.constants import Plan, PLAN_PRICE_INR, PLAN_MONTHLY_CREDITS, PLAN_TRACKER_LIMIT
-from services.auth.dependencies import get_current_user
-from services.billing.razorpay_service import create_order, verify_payment, verify_webhook_signature
-from services.billing.credit_manager import add_credits, get_balance
-from models.billing import (
-    PlanInfo, CreateOrderRequest, CreateOrderResponse,
-    PaymentVerifyRequest, CreditBalance, BillingHistoryResponse
-)
-from logs.logger import get_logger
-from datetime import datetime, timezone, timedelta
-
-logger = get_logger(__name__)
-router = APIRouter(prefix="/billing", tags=["billing"])
+from pydantic import BaseModel, Field
+from typing import Optional
+from datetime import datetime
 
 
-@router.get("/plans", response_model=list[PlanInfo])
-def get_plans():
-    """Returns all available plans. No auth required — shown on pricing page."""
-    return PlanInfo.all_plans()
+# ── Plan info ──────────────────────────────────────────────────────────────
+
+class PlanInfo(BaseModel):
+    """Returned by GET /billing/plans — everything frontend needs to render pricing page."""
+    plan: str
+    name: str
+    price_inr: int
+    monthly_credits: int
+    tracker_limit: int
+    features: list[str]
+
+    @classmethod
+    def all_plans(cls) -> list["PlanInfo"]:
+        return [
+            cls(
+                plan="starter", name="Starter",
+                price_inr=499, monthly_credits=100, tracker_limit=5,
+                features=[
+                    "100 credits/month",
+                    "Track up to 5 products",
+                    "Product Finder",
+                    "Margin Calculator",
+                    "Email support",
+                ],
+            ),
+            cls(
+                plan="growth", name="Growth",
+                price_inr=1_499, monthly_credits=400, tracker_limit=20,
+                features=[
+                    "400 credits/month",
+                    "Track up to 20 products",
+                    "Product Finder + Competitor Tracker",
+                    "Daily alerts",
+                    "Priority support",
+                ],
+            ),
+            cls(
+                plan="pro", name="Pro",
+                price_inr=3_999, monthly_credits=1_200, tracker_limit=75,
+                features=[
+                    "1,200 credits/month",
+                    "Track up to 75 products",
+                    "All Phase 1 + Phase 2 features",
+                    "Keyword Research",
+                    "Sales Estimator",
+                    "WhatsApp alerts",
+                ],
+            ),
+            cls(
+                plan="scale", name="Scale",
+                price_inr=7_999, monthly_credits=3_500, tracker_limit=250,
+                features=[
+                    "3,500 credits/month",
+                    "Track up to 250 products",
+                    "All features including AI tools",
+                    "Dedicated account manager",
+                    "Custom data exports",
+                ],
+            ),
+        ]
 
 
-@router.post("/create-order", response_model=CreateOrderResponse)
-async def create_payment_order(
-    body: CreateOrderRequest,
-    current_user: dict = Depends(get_current_user),
-):
+# ── Razorpay order flow ────────────────────────────────────────────────────
+
+class CreateOrderRequest(BaseModel):
+    """POST /billing/create-order — frontend picks a plan, backend creates Razorpay order."""
+    plan: str
+
+
+class CreateOrderResponse(BaseModel):
     """
-    Step 1 of payment flow.
-    Creates a Razorpay order for the selected plan.
-    Frontend uses the returned order_id to open Razorpay checkout.
+    Returned to frontend. Frontend passes order_id + key_id to Razorpay checkout JS.
+    On success, Razorpay fires the webhook to /billing/webhook.
     """
-    try:
-        order_data = create_order(body.plan)
-    except Exception as e:
-        logger.error(f"Razorpay order creation failed: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail="Payment gateway error. Please try again."
-        )
-
-    plan_names = {
-        Plan.STARTER: "Starter",
-        Plan.GROWTH:  "Growth",
-        Plan.PRO:     "Pro",
-        Plan.SCALE:   "Scale",
-    }
-
-    return CreateOrderResponse(
-        order_id=order_data["order_id"],
-        amount=order_data["amount"],
-        currency="INR",
-        key_id=order_data["key_id"],
-        plan=body.plan,
-        plan_name=plan_names[body.plan],
-    )
+    order_id: str                        # Razorpay order ID e.g. "order_xxxx"
+    amount: int                          # in paise (INR × 100)
+    currency: str = "INR"
+    key_id: str                          # Razorpay public key — safe to expose
+    plan: str
+    plan_name: str
 
 
-@router.post("/verify-payment")
-async def verify_and_activate(
-    body: PaymentVerifyRequest,
-    current_user: dict = Depends(get_current_user),
-):
+class RazorpayWebhookPayload(BaseModel):
     """
-    Step 2 of payment flow — called by frontend after Razorpay checkout success.
-    Verifies signature → updates plan → adds credits → returns new balance.
+    Razorpay POSTs this to /billing/webhook on payment.captured event.
+    We verify the signature with RAZORPAY_WEBHOOK_SECRET before trusting anything.
     """
-    user_id = current_user["id"]
-
-    # Verify signature — NEVER skip this
-    if not verify_payment(body.razorpay_order_id, body.razorpay_payment_id, body.razorpay_signature):
-        raise HTTPException(status_code=400, detail="Payment verification failed. Contact support.")
-
-    plan    = body.plan
-    credits = PLAN_MONTHLY_CREDITS[plan]
-
-    try:
-        db = get_service_client()
-
-        # Update user plan in profiles
-        db.table("profiles").update({"plan": plan.value}).eq("id", user_id).execute()
-
-        # Update monthly allowance in credits table
-        next_reset = (datetime.now(timezone.utc).replace(day=1) + timedelta(days=32)).replace(day=1)
-        db.table("credits").update({
-            "balance":            credits,
-            "monthly_allowance":  credits,
-            "next_reset_date":    next_reset.isoformat(),
-        }).eq("user_id", user_id).execute()
-
-        # Record subscription
-        db.table("subscriptions").insert({
-            "user_id":              user_id,
-            "razorpay_order_id":    body.razorpay_order_id,
-            "razorpay_payment_id":  body.razorpay_payment_id,
-            "plan":                 plan.value,
-            "status":               "active",
-            "amount_inr":           PLAN_PRICE_INR[plan],
-            "current_period_start": datetime.now(timezone.utc).isoformat(),
-            "current_period_end":   next_reset.isoformat(),
-        }).execute()
-
-        # Log credit transaction
-        add_credits(
-            user_id=user_id,
-            amount=credits,
-            action="plan_purchase",
-            description=f"Plan activated: {plan.value} — {credits} credits added",
-            reference_id=body.razorpay_payment_id,
-        )
-
-        logger.info(f"Plan activated: user={user_id} plan={plan} credits={credits}")
-
-        return {
-            "success":  True,
-            "plan":     plan.value,
-            "credits":  credits,
-            "message":  f"Welcome to {plan.value.title()} plan! {credits} credits added.",
-        }
-
-    except Exception as e:
-        logger.error(f"Plan activation failed for user {user_id}: {e}")
-        raise HTTPException(status_code=500, detail="Plan activation failed. Contact support with your payment ID.")
+    entity: str
+    account_id: str
+    event: str                           # "payment.captured" | "subscription.activated" etc
+    payload: dict                        # raw nested payload — we parse inside the route
 
 
-@router.post("/webhook")
-async def razorpay_webhook(request: Request):
+class PaymentVerifyRequest(BaseModel):
     """
-    Razorpay webhook — backup payment confirmation.
-    Razorpay calls this directly when payment.captured event fires.
-    Set webhook URL in Razorpay dashboard: https://stoma.onrender.com/billing/webhook
-    Enable event: payment.captured
+    Frontend sends this after Razorpay checkout completes.
+    We verify signature before crediting the user.
     """
-    body      = await request.body()
-    signature = request.headers.get("x-razorpay-signature", "")
-
-    if not verify_webhook_signature(body, signature):
-        raise HTTPException(status_code=400, detail="Invalid webhook signature")
-
-    try:
-        payload = json.loads(body)
-        event   = payload.get("event")
-
-        if event != "payment.captured":
-            return {"status": "ignored", "event": event}
-
-        payment = payload["payload"]["payment"]["entity"]
-        notes   = payment.get("notes", {})
-        plan_str = notes.get("plan")
-
-        if not plan_str:
-            logger.warning(f"Webhook: no plan in notes for payment {payment['id']}")
-            return {"status": "ok"}
-
-        plan = Plan(plan_str)
-        logger.info(f"Webhook payment.captured: payment={payment['id']} plan={plan}")
-        return {"status": "ok"}
-
-    except Exception as e:
-        logger.error(f"Webhook processing error: {e}")
-        return {"status": "error"}
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+    plan: str
 
 
-@router.get("/credits")
-async def get_credits(current_user: dict = Depends(get_current_user)):
-    """Returns current credit balance and plan info."""
-    user_id = current_user["id"]
-    try:
-        db  = get_service_client()
-        res = (
-            db.table("credits")
-            .select("balance, monthly_allowance, next_reset_date")
-            .eq("user_id", user_id)
-            .single()
-            .execute()
-        )
-        data = res.data or {}
-        return {
-            "user_id":           user_id,
-            "balance":           data.get("balance", 0),
-            "plan":              current_user["plan"],
-            "monthly_allowance": data.get("monthly_allowance", 0),
-            "next_reset_date":   data.get("next_reset_date"),
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+# ── Credits ────────────────────────────────────────────────────────────────
+
+class CreditBalance(BaseModel):
+    """GET /billing/credits"""
+    user_id: str
+    balance: int
+    plan: str
+    monthly_credits: int                 # credits this plan gives per month
+    next_reset_date: datetime            # when credits refill
 
 
-@router.get("/history")
-async def get_history(current_user: dict = Depends(get_current_user)):
-    """Returns last 50 credit transactions for the user."""
-    user_id = current_user["id"]
-    try:
-        db  = get_anon_client()
-        res = (
-            db.table("credit_transactions")
-            .select("*")
-            .eq("user_id", user_id)
-            .order("created_at", desc=True)
-            .limit(50)
-            .execute()
-        )
-        return {"transactions": res.data or []}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+class CreditTransaction(BaseModel):
+    """One row in credit history — debit or top-up."""
+    id: str
+    user_id: str
+    amount: int                          # positive = added, negative = deducted
+    action: str                          # e.g. "product_search", "monthly_reset", "purchase"
+    description: str                     # human readable
+    balance_after: int
+    created_at: datetime
+
+
+class BillingHistoryResponse(BaseModel):
+    """GET /billing/history"""
+    credit_transactions: list[CreditTransaction]
+    total_credits_used_this_month: int
+    total_credits_added_this_month: int
