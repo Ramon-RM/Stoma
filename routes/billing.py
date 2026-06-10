@@ -19,9 +19,12 @@ from config.constants import Plan, PLAN_PRICE_INR, PLAN_MONTHLY_CREDITS
 from services.auth.dependencies import get_current_user
 from services.billing.razorpay_service import create_order, verify_payment, verify_webhook_signature
 from services.billing.credit_manager import add_credits
-from models.billing import (
-    PlanInfo, CreateOrderRequest, CreateOrderResponse, PaymentVerifyRequest
-)
+from models import billing as billing_models
+PlanInfo = billing_models.PlanInfo
+CreateOrderRequest = billing_models.CreateOrderRequest
+CreateOrderResponse = billing_models.CreateOrderResponse
+PaymentVerifyRequest = billing_models.PaymentVerifyRequest
+
 from logs.logger import get_logger
 from datetime import datetime, timezone, timedelta
 
