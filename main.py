@@ -1,8 +1,6 @@
 """
-main.py
--------
-FastAPI application entry point.
-Run locally:  uvicorn main:app --reload --port 8000
+main.py — Stoma API entry point
+Run: uvicorn main:app --host 0.0.0.0 --port $PORT
 """
 
 import os
@@ -13,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from config.settings import settings
 from config.database import health_check
-from routes import auth, product_finder, billing, competitor
+from routes import auth, product_finder, billing, competitor, margin
 from logs.logger import get_logger
 
 try:
@@ -43,24 +41,16 @@ app.include_router(auth.router)
 app.include_router(product_finder.router)
 app.include_router(billing.router)
 app.include_router(competitor.router)
+app.include_router(margin.router)
 
 if _debug_enabled:
     app.include_router(debug_scraper.router)
-
-# Uncomment as built:
-# from routes import margin
-# app.include_router(margin.router)
 
 
 @app.get("/health", tags=["system"])
 def health():
     db_status = health_check()
-    return {
-        "status":  "ok",
-        "version": settings.APP_VERSION,
-        "env":     settings.ENVIRONMENT,
-        **db_status,
-    }
+    return {"status": "ok", "version": settings.APP_VERSION, "env": settings.ENVIRONMENT, **db_status}
 
 
 @app.on_event("startup")

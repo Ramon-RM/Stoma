@@ -1,20 +1,20 @@
 """
-services/product/finder.py — FIXED
-Key fixes:
-1. Cache check now handles exceptions properly
-2. Empty results no longer deduct credits (moved deduction to route layer)
-3. Better error logging so Render logs show exactly what failed
+services/product/finder.py
+---------------------------
+Orchestrates the full product search flow.
+Now includes estimated monthly sales + revenue in every result.
 """
 
 from datetime import datetime, timezone
 from typing import Optional
 from config.database import get_anon_client, get_service_client
-from config.constants import Platform, SCRAPER_MAX_RESULTS
+from config.constants import Platform
 from services.scraper.brightdata_client import (
     scrape_amazon_search, scrape_amazon_product, scrape_flipkart_search
 )
 from services.scraper.amazon_scraper import parse_search_results, parse_product_page
 from services.product.scorer import score_and_rank, compute_opportunity_score
+from services.product.sales_estimator import enrich_products_with_estimates, estimate_search_volume
 from models.product import (
     ProductSearchRequest, ProductSearchResponse, ProductResult,
     MarketOverview, ProductDetail, ReviewSummary
@@ -30,7 +30,6 @@ async def search_products(request: ProductSearchRequest) -> ProductSearchRespons
 
     logger.info(f"search_products called: keyword='{keyword}' platform={platform}")
 
-    # Check cache first
     cached = _get_search_cache(keyword, platform, request.category)
     if cached:
         logger.info(f"Cache HIT for '{keyword}'")
@@ -41,21 +40,27 @@ async def search_products(request: ProductSearchRequest) -> ProductSearchRespons
         logger.info(f"Scrape returned {len(raw_products)} raw products")
 
         if not raw_products:
-            logger.error(f"Scrape returned 0 products for '{keyword}' — check Bright Data zone and API key")
+            logger.error(f"0 products for '{keyword}' — check Bright Data zone")
             return _empty_response(keyword, platform)
 
-        scored = score_and_rank(raw_products)
-        asins = [p["asin"] for p in scored if p.get("asin")]
-        _write_product_cache(scored, platform)
-        _write_search_cache(keyword, platform, request.category, asins, len(scored))
-        products = scored
+        scored   = score_and_rank(raw_products)
+        enriched = enrich_products_with_estimates(scored)
+
+        asins = [p["asin"] for p in enriched if p.get("asin")]
+        _write_product_cache(enriched, platform)
+        _write_search_cache(keyword, platform, request.category, asins, len(enriched))
+        products = enriched
 
     products = _apply_filters(products, request)
-    page_size = 20
-    start = (request.page - 1) * page_size
+
+    page_size     = 20
+    start         = (request.page - 1) * page_size
     page_products = products[start: start + page_size]
 
-    market_overview = _build_market_overview(keyword, platform, products)
+    # Estimated search volume for the keyword
+    est_search_volume = estimate_search_volume(keyword, len(products))
+
+    market_overview = _build_market_overview(keyword, platform, products, est_search_volume)
     product_results = [_dict_to_product_result(p) for p in page_products]
 
     logger.info(f"Returning {len(product_results)} products for '{keyword}'")
@@ -87,9 +92,13 @@ async def get_product_detail(asin: str, platform: Platform) -> Optional[ProductD
         return None
 
     score, level = compute_opportunity_score(raw)
-    raw["opportunity_score"] = score
-    raw["competition_level"] = level
-    raw["scraped_at"] = datetime.now(timezone.utc).isoformat()
+    raw["opportunity_score"]  = score
+    raw["competition_level"]  = level
+    raw["scraped_at"]         = datetime.now(timezone.utc).isoformat()
+
+    from services.product.sales_estimator import estimate_monthly_sales, estimate_monthly_revenue
+    raw["estimated_monthly_sales"]   = estimate_monthly_sales(raw.get("bsr"), raw.get("category", "default"))
+    raw["estimated_monthly_revenue"] = estimate_monthly_revenue(raw.get("bsr"), raw.get("price", 0), raw.get("category", "default"))
 
     _write_product_cache([raw], platform)
     return _dict_to_product_detail(raw)
@@ -99,7 +108,7 @@ async def get_product_detail(asin: str, platform: Platform) -> Optional[ProductD
 
 def _get_search_cache(keyword, platform, category):
     try:
-        db = get_anon_client()
+        db    = get_anon_client()
         query = (
             db.table("search_cache")
             .select("asins, total_results, cached_at")
@@ -122,10 +131,10 @@ def _write_search_cache(keyword, platform, category, asins, total):
     try:
         db = get_service_client()
         db.table("search_cache").upsert({
-            "keyword": keyword,
-            "platform": platform.value,
-            "category": category,
-            "asins": asins,
+            "keyword":       keyword,
+            "platform":      platform.value,
+            "category":      category,
+            "asins":         asins,
             "total_results": total,
         }, on_conflict="keyword,platform,category").execute()
     except Exception as e:
@@ -134,7 +143,7 @@ def _write_search_cache(keyword, platform, category, asins, total):
 
 def _get_product_cache(asin, platform):
     try:
-        db = get_anon_client()
+        db  = get_anon_client()
         res = (
             db.table("product_cache")
             .select("*")
@@ -151,7 +160,7 @@ def _get_product_cache(asin, platform):
 
 def _fetch_products_from_cache(asins, platform):
     try:
-        db = get_anon_client()
+        db  = get_anon_client()
         res = (
             db.table("product_cache")
             .select("*")
@@ -162,7 +171,9 @@ def _fetch_products_from_cache(asins, platform):
         if not res.data:
             return []
         order_map = {asin: i for i, asin in enumerate(asins)}
-        return sorted(res.data, key=lambda p: order_map.get(p["asin"], 999))
+        # Re-enrich from cache (estimates may not be stored)
+        products = sorted(res.data, key=lambda p: order_map.get(p["asin"], 999))
+        return enrich_products_with_estimates(products)
     except Exception as e:
         logger.warning(f"Cache fetch failed: {e}")
         return []
@@ -170,7 +181,7 @@ def _fetch_products_from_cache(asins, platform):
 
 def _write_product_cache(products, platform):
     try:
-        db = get_service_client()
+        db   = get_service_client()
         rows = []
         for p in products:
             if not p.get("asin"):
@@ -203,6 +214,7 @@ def _write_product_cache(products, platform):
                 "in_stock":              p.get("in_stock", True),
                 "opportunity_score":     p.get("opportunity_score"),
                 "competition_level":     p.get("competition_level"),
+                "est_monthly_revenue":   p.get("estimated_monthly_revenue"),
             })
         if rows:
             db.table("product_cache").upsert(rows, on_conflict="asin,platform").execute()
@@ -214,7 +226,7 @@ async def _scrape_search(keyword, platform, page):
     if platform == Platform.AMAZON:
         html = await scrape_amazon_search(keyword, page)
         if not html:
-            logger.error("scrape_amazon_search returned None — Bright Data call failed")
+            logger.error("scrape_amazon_search returned None")
             return []
         logger.info(f"Got HTML from Bright Data, length={len(html)}")
         return parse_search_results(html)
@@ -222,7 +234,7 @@ async def _scrape_search(keyword, platform, page):
         html = await scrape_flipkart_search(keyword, page)
         if not html:
             return []
-        logger.warning("Flipkart parser not implemented — returning empty")
+        logger.warning("Flipkart parser not implemented")
         return []
 
 
@@ -239,28 +251,33 @@ def _apply_filters(products, req):
     return filtered
 
 
-def _build_market_overview(keyword, platform, products):
+def _build_market_overview(keyword, platform, products, est_search_volume=0):
     if not products:
         return MarketOverview(
             keyword=keyword, platform=platform, total_results=0,
             avg_price=0, avg_rating=0, avg_review_count=0,
             price_range_min=0, price_range_max=0,
-            competition_summary="unknown", market_opportunity_score=0
+            competition_summary="unknown", market_opportunity_score=0,
+            est_search_volume=0, avg_monthly_revenue=0,
         )
-    prices  = [p["price"] for p in products if p.get("price")]
-    ratings = [p["rating"] for p in products if p.get("rating")]
-    reviews = [p["review_count"] for p in products if p.get("review_count")]
-    scores  = [p["opportunity_score"] for p in products if p.get("opportunity_score")]
+    prices    = [p["price"] for p in products if p.get("price")]
+    ratings   = [p["rating"] for p in products if p.get("rating")]
+    reviews   = [p["review_count"] for p in products if p.get("review_count")]
+    scores    = [p["opportunity_score"] for p in products if p.get("opportunity_score")]
+    revenues  = [p.get("estimated_monthly_revenue", 0) for p in products if p.get("estimated_monthly_revenue")]
+
     brands = {}
     for p in products:
         b = p.get("brand")
         if b:
             brands[b] = brands.get(b, 0) + 1
     top_brands = sorted(brands, key=brands.get, reverse=True)[:5]
+
     comp_levels = [p.get("competition_level") for p in products if p.get("competition_level")]
-    low = comp_levels.count("low")
+    low  = comp_levels.count("low")
     high = comp_levels.count("high")
     comp = "low" if low > high else "high" if high > low else "medium"
+
     return MarketOverview(
         keyword=keyword, platform=platform,
         total_results=len(products),
@@ -272,6 +289,8 @@ def _build_market_overview(keyword, platform, products):
         top_brands=top_brands,
         competition_summary=comp,
         market_opportunity_score=round(sum(scores)/len(scores), 1) if scores else 0,
+        est_search_volume=est_search_volume,
+        avg_monthly_revenue=round(sum(revenues)/len(revenues), 2) if revenues else 0,
     )
 
 
@@ -294,11 +313,12 @@ def _dict_to_product_result(p):
         platform_url=p.get("platform_url", ""),
         opportunity_score=p.get("opportunity_score"),
         competition_level=p.get("competition_level"),
+        estimated_monthly_revenue=p.get("estimated_monthly_revenue"),
+        estimated_monthly_sales=p.get("estimated_monthly_sales"),
     )
 
 
 def _dict_to_product_detail(p):
-    from datetime import datetime
     return ProductDetail(
         asin=p.get("asin", ""),
         platform=Platform(p.get("platform", "amazon")),
@@ -331,6 +351,8 @@ def _dict_to_product_detail(p):
         last_scraped_at=p.get("scraped_at") or datetime.now(timezone.utc),
         opportunity_score=p.get("opportunity_score"),
         competition_level=p.get("competition_level"),
+        estimated_monthly_revenue=p.get("estimated_monthly_revenue"),
+        estimated_monthly_sales=p.get("estimated_monthly_sales"),
     )
 
 
@@ -340,10 +362,8 @@ def _empty_response(keyword, platform):
             keyword=keyword, platform=platform, total_results=0,
             avg_price=0, avg_rating=0, avg_review_count=0,
             price_range_min=0, price_range_max=0,
-            competition_summary="unknown", market_opportunity_score=0
+            competition_summary="unknown", market_opportunity_score=0,
+            est_search_volume=0, avg_monthly_revenue=0,
         ),
-        products=[],
-        page=1,
-        total_pages=0,
-        credits_used=5,
+        products=[], page=1, total_pages=0, credits_used=5,
     )

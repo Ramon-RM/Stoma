@@ -64,7 +64,7 @@ async def signup(body: UserSignup):
             email=email,
             full_name=body.full_name,
             plan="starter",
-            credits=100,
+            credits=0,
             created_at=datetime.utcnow(),
         )
     )
