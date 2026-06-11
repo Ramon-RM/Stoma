@@ -31,7 +31,7 @@ class PlanInfo(BaseModel):
                     "Track up to 5 products",
                     "Product Finder",
                     "Margin Calculator",
-                    "Email support",
+                    
                 ],
             ),
             cls(
@@ -42,7 +42,7 @@ class PlanInfo(BaseModel):
                     "Track up to 20 products",
                     "Product Finder + Competitor Tracker",
                     "Daily alerts",
-                    "Priority support",
+                    
                 ],
             ),
             cls(
@@ -52,20 +52,20 @@ class PlanInfo(BaseModel):
                     "1,200 credits/month",
                     "Track up to 75 products",
                     "All Phase 1 + Phase 2 features",
-                    "Keyword Research",
+                    
                     "Sales Estimator",
-                    "WhatsApp alerts",
+                    
                 ],
             ),
             cls(
                 plan="scale", name="Scale",
-                price_inr=7_999, monthly_credits=3_500, tracker_limit=250,
+                price_inr=7_999, monthly_credits=999_999, tracker_limit=250,
                 features=[
-                    "3,500 credits/month",
+                    "Unlimited searches",
                     "Track up to 250 products",
-                    "All features including AI tools",
-                    "Dedicated account manager",
-                    "Custom data exports",
+                    "All features included",
+                    
+                    
                 ],
             ),
         ]

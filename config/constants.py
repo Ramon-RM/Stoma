@@ -46,7 +46,7 @@ PLAN_MONTHLY_CREDITS: dict[Plan, int] = {
     Plan.STARTER: 100,
     Plan.GROWTH:  400,
     Plan.PRO:     1_200,
-    Plan.SCALE:   3_500,
+    Plan.SCALE:   999_999,   # effectively unlimited
 }
 
 # Max ASINs / products a user can track simultaneously
