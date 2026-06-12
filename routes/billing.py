@@ -45,7 +45,7 @@ async def create_payment_order(
 ):
     """Step 1: creates Razorpay order. Frontend opens checkout with returned order_id."""
     try:
-        order_data = create_order(body.plan)
+        order_data = create_order(Plan(body.plan))
     except Exception as e:
         logger.error(f"Razorpay order creation failed: {e}")
         raise HTTPException(status_code=500, detail="Payment gateway error. Please try again.")
@@ -59,7 +59,7 @@ async def create_payment_order(
         currency="INR",
         key_id=order_data["key_id"],
         plan=body.plan,
-        plan_name=plan_names[body.plan],
+        plan_name=plan_names[Plan(body.plan)],
     )
 
 

@@ -43,9 +43,9 @@ PLAN_PRICE_INR: dict[Plan, int] = {
 
 # Credits issued at the start of each billing month
 PLAN_MONTHLY_CREDITS: dict[Plan, int] = {
-    Plan.STARTER: 100,
-    Plan.GROWTH:  400,
-    Plan.PRO:     1_200,
+    Plan.STARTER: 400,
+    Plan.GROWTH:  800,
+    Plan.PRO:     2000,
     Plan.SCALE:   999_999,   # effectively unlimited
 }
 
