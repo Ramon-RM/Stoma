@@ -77,9 +77,9 @@ async def verify_and_activate(
     if not verify_payment(body.razorpay_order_id, body.razorpay_payment_id, body.razorpay_signature):
         raise HTTPException(status_code=400, detail="Payment verification failed. Contact support.")
 
-    plan    = body.plan
+    plan    = Plan(body.plan)
     credits = PLAN_MONTHLY_CREDITS[plan]
-
+    
     try:
         db         = get_service_client()
         next_reset = (datetime.now(timezone.utc).replace(day=1) + timedelta(days=32)).replace(day=1)
