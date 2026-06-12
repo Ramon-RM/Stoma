@@ -36,9 +36,9 @@ class PlanInfo(BaseModel):
             ),
             cls(
                 plan="growth", name="Growth",
-                price_inr=1_499, monthly_credits=800, tracker_limit=20,
+                price_inr=1_499, monthly_credits=1300, tracker_limit=20,
                 features=[
-                    "800 credits/month",
+                    "1300 credits/month",
                     "Track up to 20 products",
                     "Product Finder + Competitor Tracker",
                     "Daily alerts",
@@ -47,9 +47,9 @@ class PlanInfo(BaseModel):
             ),
             cls(
                 plan="pro", name="Pro",
-                price_inr=3_999, monthly_credits=2_000, tracker_limit=75,
+                price_inr=3_999, monthly_credits=3_000, tracker_limit=75,
                 features=[
-                    "2,000 credits/month",
+                    "3,000 credits/month",
                     "Track up to 75 products",
                     "All Phase 1 + Phase 2 features",
                     
