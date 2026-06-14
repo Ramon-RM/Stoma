@@ -3,28 +3,13 @@ services/scraper/brightdata_client.py
 --------------------------------------
 Single wrapper for all Bright Data API calls.
 Every scrape in the app goes through here — Amazon and Flipkart.
-
-Bright Data's Web Unlocker API handles:
-  - IP rotation
-  - Anti-bot bypass (CAPTCHA, fingerprinting)
-  - Residential proxies
-
-We use their REST API (not the proxy endpoint) for structured data.
-Docs: https://docs.brightdata.com/scraping-automation/web-unlocker/
-
-Functions:
-  scrape_url(url, platform)           → raw HTML string
-  scrape_amazon_search(keyword)       → list of raw product dicts
-  scrape_amazon_product(asin)         → single product raw dict
-  scrape_flipkart_search(keyword)     → list of raw product dicts
-  scrape_flipkart_product(product_id) → single product raw dict
 """
 
 import httpx
 import asyncio
 from typing import Optional
 from config.settings import settings
-from config.constants import Platform, SCRAPER_MAX_RETRIES, SCRAPER_RETRY_DELAY_SEC, SCRAPER_TIMEOUT_SEC
+from config.constants import SCRAPER_MAX_RETRIES, SCRAPER_RETRY_DELAY_SEC, SCRAPER_TIMEOUT_SEC
 from logs.logger import get_logger
 
 logger = get_logger(__name__)
@@ -41,12 +26,10 @@ BD_HEADERS = {
 
 async def _make_request(payload: dict, attempt: int = 1) -> Optional[str]:
     """
-    Internal: sends one request to Bright Data Web Unlocker.
-    Retries up to SCRAPER_MAX_RETRIES on network error or 5xx.
-    Returns raw HTML string or None on failure.
+    Internal: sends request to Bright Data Web Unlocker.
+    Retries on network errors or 5xx status codes.
     """
     try:
-        # ADDED: follow_redirects=True so we don't get stuck on 187-byte redirect pages
         async with httpx.AsyncClient(timeout=SCRAPER_TIMEOUT_SEC, follow_redirects=True) as client:
             response = await client.post(
                 UNLOCKER_URL,
@@ -54,22 +37,18 @@ async def _make_request(payload: dict, attempt: int = 1) -> Optional[str]:
                 json=payload,
             )
 
-            if response.status_code == 200:
-                return response.text
+        if response.status_code == 200:
+            return response.text
 
-            # Retriable errors
-            if response.status_code in (429, 500, 502, 503, 504):
-                if attempt < SCRAPER_MAX_RETRIES:
-                    wait = SCRAPER_RETRY_DELAY_SEC * attempt
-                    logger.warning(
-                        f"Bright Data returned {response.status_code}, "
-                        f"retrying in {wait}s (attempt {attempt}/{SCRAPER_MAX_RETRIES})"
-                    )
-                    await asyncio.sleep(wait)
-                    return await _make_request(payload, attempt + 1)
+        # Handle retriable errors
+        if response.status_code in (429, 500, 502, 503, 504) and attempt < SCRAPER_MAX_RETRIES:
+            wait = SCRAPER_RETRY_DELAY_SEC * attempt
+            logger.warning(f"Bright Data {response.status_code}, retrying in {wait}s ({attempt}/{SCRAPER_MAX_RETRIES})")
+            await asyncio.sleep(wait)
+            return await _make_request(payload, attempt + 1)
 
-            logger.error(f"Bright Data error {response.status_code}: {response.text[:200]}")
-            return None
+        logger.error(f"Bright Data error {response.status_code}: {response.text[:200]}")
+        return None
 
     except httpx.TimeoutException:
         if attempt < SCRAPER_MAX_RETRIES:
@@ -87,142 +66,59 @@ async def _make_request(payload: dict, attempt: int = 1) -> Optional[str]:
 # ── Amazon ────────────────────────────────────────────────────────────────
 
 async def scrape_amazon_search(keyword: str, page: int = 1) -> Optional[str]:
-    """
-    Scrapes Amazon.in search results page for a keyword.
-    Returns raw HTML. Parser extracts product list from this.
-    """
     url = f"https://www.amazon.in/s?k={keyword.replace(' ', '+')}&page={page}"
     logger.info(f"Scraping Amazon search: '{keyword}' page {page}")
-
-    payload = {
-        "zone":    settings.BRIGHTDATA_ZONE_AMAZON,
-        "url":     url,
-        "format":  "raw",
-        "country": "IN",
-    }
-    return await _make_request(payload)
+    return await _make_request({"zone": settings.BRIGHTDATA_ZONE_AMAZON, "url": url, "format": "raw", "country": "IN"})
 
 
 async def scrape_amazon_product(asin: str) -> Optional[str]:
-    """
-    Scrapes a single Amazon.in product page by ASIN.
-    Returns raw HTML. Parser extracts full ProductDetail from this.
-    """
     url = f"https://www.amazon.in/dp/{asin}"
     logger.info(f"Scraping Amazon product: {asin}")
-
-    payload = {
-        "zone":    settings.BRIGHTDATA_ZONE_AMAZON,
-        "url":     url,
-        "format":  "raw",
-        "country": "IN",
-    }
-    return await _make_request(payload)
+    return await _make_request({"zone": settings.BRIGHTDATA_ZONE_AMAZON, "url": url, "format": "raw", "country": "IN"})
 
 
 async def scrape_amazon_reviews(asin: str, page: int = 1) -> Optional[str]:
-    """
-    Scrapes Amazon.in reviews page for an ASIN.
-    Used to extract colour/variant popularity from review filters.
-    """
     url = f"https://www.amazon.in/product-reviews/{asin}?pageNumber={page}"
     logger.info(f"Scraping Amazon reviews: {asin} page {page}")
-
-    payload = {
-        "zone":    settings.BRIGHTDATA_ZONE_AMAZON,
-        "url":     url,
-        "format":  "raw",
-        "country": "IN",
-    }
-    return await _make_request(payload)
+    return await _make_request({"zone": settings.BRIGHTDATA_ZONE_AMAZON, "url": url, "format": "raw", "country": "IN"})
 
 
 async def scrape_amazon_bsr(category_url: str) -> Optional[str]:
-    """
-    Scrapes Amazon.in Best Sellers page for a category.
-    Used by BSR refresh worker.
-    """
     logger.info(f"Scraping Amazon BSR: {category_url}")
-    payload = {
-        "zone":    settings.BRIGHTDATA_ZONE_AMAZON,
-        "url":     category_url,
-        "format":  "raw",
-        "country": "IN",
-    }
-    return await _make_request(payload)
+    return await _make_request({"zone": settings.BRIGHTDATA_ZONE_AMAZON, "url": category_url, "format": "raw", "country": "IN"})
 
 
 # ── Flipkart ──────────────────────────────────────────────────────────────
 
 async def scrape_flipkart_search(keyword: str, page: int = 1) -> Optional[str]:
-    """
-    Scrapes Flipkart search results for a keyword.
-    """
     formatted_kw = keyword.replace(' ', '%20')
-    if page == 1:
-        url = f"https://www.flipkart.com/search?q={formatted_kw}"
-    else:
-        url = f"https://www.flipkart.com/search?q={formatted_kw}&page={page}"
-        
+    url = f"https://www.flipkart.com/search?q={formatted_kw}&page={page}"
     logger.info(f"Scraping Flipkart search: '{keyword}' page {page}")
 
-    payload = {
-        "zone":    settings.BRIGHTDATA_ZONE_FLIPKART,
-        "url":     url,
-        "format":  "raw",
-        "country": "IN",
-    }
-    
-    # --- ADDED TRAP HERE ---
-    html = await _make_request(payload)
+    html = await _make_request({"zone": settings.BRIGHTDATA_ZONE_FLIPKART, "url": url, "format": "raw", "country": "IN"})
     
     if html and len(html) < 500:
         logger.error(f"🚨 BRIGHTDATA REJECTION LOG: {html}")
-        
     return html
 
 
 async def scrape_flipkart_product(asin: str) -> Optional[str]:
-    """
-    Scrapes a single Flipkart product page.
-    """
     url = f"https://www.flipkart.com/p/item?pid={asin}"
     logger.info(f"Scraping Flipkart product: {asin}")
     
-    payload = {
-        "zone":    settings.BRIGHTDATA_ZONE_FLIPKART,
-        "url":     url,
-        "format":  "raw",
-        "country": "IN",
-    }
-    
-    # --- ADDED TRAP HERE ---
-    html = await _make_request(payload)
+    html = await _make_request({"zone": settings.BRIGHTDATA_ZONE_FLIPKART, "url": url, "format": "raw", "country": "IN"})
     
     if html and len(html) < 500:
         logger.error(f"🚨 BRIGHTDATA REJECTION LOG: {html}")
-        
     return html
 
 
 async def scrape_flipkart_reviews(product_url: str) -> Optional[str]:
-    """
-    Scrapes Flipkart reviews for a product.
-    """
     reviews_url = product_url.replace("/p/", "/product-reviews/") if "/p/" in product_url else product_url
     logger.info(f"Scraping Flipkart reviews: {reviews_url[:80]}")
 
-    payload = {
-        "zone":    settings.BRIGHTDATA_ZONE_FLIPKART,
-        "url":     reviews_url,
-        "format":  "raw",
-        "country": "IN",
-    }
-    
-    # --- ADDED TRAP HERE ---
-    html = await _make_request(payload)
+    html = await _make_request({"zone": settings.BRIGHTDATA_ZONE_FLIPKART, "url": reviews_url, "format": "raw", "country": "IN"})
     
     if html and len(html) < 500:
         logger.error(f"🚨 BRIGHTDATA REJECTION LOG: {html}")
-        
     return html
