@@ -157,29 +157,36 @@ async def scrape_amazon_bsr(category_url: str) -> Optional[str]:
 async def scrape_flipkart_search(keyword: str, page: int = 1) -> Optional[str]:
     """
     Scrapes Flipkart search results for a keyword.
-    Flipkart uses ?q= for search and page= for pagination.
-    Returns raw HTML.
     """
-    url = f"https://www.flipkart.com/search?q={keyword.replace(' ', '%20')}&page={page}"
+    # THE FIX: If page is 1, NEVER send &page=1. Flipkart throws a tiny redirect/bot page.
+    formatted_kw = keyword.replace(' ', '%20')
+    if page == 1:
+        url = f"https://www.flipkart.com/search?q={formatted_kw}"
+    else:
+        url = f"https://www.flipkart.com/search?q={formatted_kw}&page={page}"
+        
     logger.info(f"Scraping Flipkart search: '{keyword}' page {page}")
 
     payload = {
         "zone":    settings.BRIGHTDATA_ZONE_AMAZON,
         "url":     url,
         "format":  "raw",
-        "country": "IN",
-        "headers": {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        }
+        "country": "IN"
+        # REMOVED custom headers. Bright Data handles User-Agents automatically.
     }
-    return await _make_request(payload)
+    
+    html = await _make_request(payload)
+    
+    # THE TRAP: If it returns 187 bytes again, this will print exactly what it says in the logs.
+    if html and len(html) < 500:
+        logger.error(f"🚨 SUSPICIOUSLY SMALL HTML ({len(html)} bytes). Response says: {html}")
+        
+    return html
 
 
 async def scrape_flipkart_product(asin: str) -> Optional[str]:
     """
     Scrapes a single Flipkart product page.
-    Matches Amazon's architecture by accepting the 'asin' (Flipkart's FSN).
-    Returns raw HTML.
     """
     url = f"https://www.flipkart.com/p/item?pid={asin}"
     logger.info(f"Scraping Flipkart product: {asin}")
@@ -188,26 +195,12 @@ async def scrape_flipkart_product(asin: str) -> Optional[str]:
         "zone":    settings.BRIGHTDATA_ZONE_AMAZON,
         "url":     url,
         "format":  "raw",
-        "country": "IN",
-        "headers": {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        }
+        "country": "IN"
     }
-    return await _make_request(payload)
-
-async def scrape_flipkart_reviews(product_url: str) -> Optional[str]:
-    """
-    Scrapes Flipkart reviews for a product.
-    Flipkart reviews are on a separate /p/ URL with &pid= parameter.
-    """
-    # Flipkart review URL pattern
-    reviews_url = product_url.replace("/p/", "/product-reviews/") if "/p/" in product_url else product_url
-    logger.info(f"Scraping Flipkart reviews: {reviews_url[:80]}")
-
-    payload = {
-        "zone":    settings.BRIGHTDATA_ZONE_AMAZON,
-        "url":     reviews_url,
-        "format":  "raw",
-        "country": "IN",
-    }
-    return await _make_request(payload)
+    
+    html = await _make_request(payload)
+    
+    if html and len(html) < 500:
+        logger.error(f"🚨 SUSPICIOUSLY SMALL HTML ({len(html)} bytes). Response says: {html}")
+        
+    return html
