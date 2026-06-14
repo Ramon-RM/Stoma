@@ -173,10 +173,11 @@ async def scrape_flipkart_search(keyword: str, page: int = 1) -> Optional[str]:
         "country": "IN",
     }
     
+    # --- ADDED TRAP HERE ---
     html = await _make_request(payload)
     
     if html and len(html) < 500:
-        logger.error(f"🚨 SUSPICIOUSLY SMALL HTML ({len(html)} bytes). Response says: {html}")
+        logger.error(f"🚨 BRIGHTDATA REJECTION LOG: {html}")
         
     return html
 
@@ -195,10 +196,11 @@ async def scrape_flipkart_product(asin: str) -> Optional[str]:
         "country": "IN",
     }
     
+    # --- ADDED TRAP HERE ---
     html = await _make_request(payload)
     
     if html and len(html) < 500:
-        logger.error(f"🚨 SUSPICIOUSLY SMALL HTML ({len(html)} bytes). Response says: {html}")
+        logger.error(f"🚨 BRIGHTDATA REJECTION LOG: {html}")
         
     return html
 
@@ -216,4 +218,11 @@ async def scrape_flipkart_reviews(product_url: str) -> Optional[str]:
         "format":  "raw",
         "country": "IN",
     }
-    return await _make_request(payload)
+    
+    # --- ADDED TRAP HERE ---
+    html = await _make_request(payload)
+    
+    if html and len(html) < 500:
+        logger.error(f"🚨 BRIGHTDATA REJECTION LOG: {html}")
+        
+    return html
