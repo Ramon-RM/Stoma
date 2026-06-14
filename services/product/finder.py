@@ -10,9 +10,13 @@ from typing import Optional
 from config.database import get_anon_client, get_service_client
 from config.constants import Platform
 from services.scraper.brightdata_client import (
-    scrape_amazon_search, scrape_amazon_product, scrape_flipkart_search
+    scrape_amazon_search, scrape_amazon_product, scrape_flipkart_search, scrape_flipkart_product
 )
 from services.scraper.amazon_scraper import parse_search_results, parse_product_page
+from services.scraper.flipkart_scraper import (
+    parse_search_results as parse_flipkart_search, 
+    parse_product_page as parse_flipkart_product
+)
 from services.product.scorer import score_and_rank, compute_opportunity_score
 from services.product.sales_estimator import enrich_products_with_estimates, estimate_search_volume
 from models.product import (
@@ -84,9 +88,13 @@ async def get_product_detail(asin: str, platform: Platform) -> Optional[ProductD
         if not html:
             return None
         raw = parse_product_page(html, asin)
-    else:
-        logger.warning("Flipkart detail scrape not yet implemented")
-        return None
+        
+    elif platform == Platform.FLIPKART:
+        # Note: Make sure scrape_flipkart_product is imported from brightdata_client at the top of this file!
+        html = await scrape_flipkart_product(asin) 
+        if not html:
+            return None
+        raw = parse_flipkart_product(html, asin)
 
     if not raw:
         return None
@@ -228,14 +236,16 @@ async def _scrape_search(keyword, platform, page):
         if not html:
             logger.error("scrape_amazon_search returned None")
             return []
-        logger.info(f"Got HTML from Bright Data, length={len(html)}")
+        logger.info(f"Got HTML from Amazon, length={len(html)}")
         return parse_search_results(html)
-    else:
+        
+    elif platform == Platform.FLIPKART:
         html = await scrape_flipkart_search(keyword, page)
         if not html:
+            logger.error("scrape_flipkart_search returned None")
             return []
-        logger.warning("Flipkart parser not implemented")
-        return []
+        logger.info(f"Got HTML from Flipkart, length={len(html)}")
+        return parse_flipkart_search(html)
 
 
 def _apply_filters(products, req):
