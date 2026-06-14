@@ -46,7 +46,8 @@ async def _make_request(payload: dict, attempt: int = 1) -> Optional[str]:
     Returns raw HTML string or None on failure.
     """
     try:
-        async with httpx.AsyncClient(timeout=SCRAPER_TIMEOUT_SEC) as client:
+        # ADDED: follow_redirects=True so we don't get stuck on 187-byte redirect pages
+        async with httpx.AsyncClient(timeout=SCRAPER_TIMEOUT_SEC, follow_redirects=True) as client:
             response = await client.post(
                 UNLOCKER_URL,
                 headers=BD_HEADERS,
@@ -163,29 +164,36 @@ async def scrape_flipkart_search(keyword: str, page: int = 1) -> Optional[str]:
     logger.info(f"Scraping Flipkart search: '{keyword}' page {page}")
 
     payload = {
-        "zone":    settings.BRIGHTDATA_ZONE_FLIPKART,
+        "zone":    settings.BRIGHTDATA_ZONE_AMAZON,
         "url":     url,
         "format":  "raw",
         "country": "IN",
+        "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        }
     }
     return await _make_request(payload)
 
 
-async def scrape_flipkart_product(product_url: str) -> Optional[str]:
+async def scrape_flipkart_product(asin: str) -> Optional[str]:
     """
     Scrapes a single Flipkart product page.
-    Flipkart uses full URLs (not short IDs like ASIN), so we pass the full URL.
+    Matches Amazon's architecture by accepting the 'asin' (Flipkart's FSN).
     Returns raw HTML.
     """
-    logger.info(f"Scraping Flipkart product: {product_url[:80]}")
+    url = f"https://www.flipkart.com/p/item?pid={asin}"
+    logger.info(f"Scraping Flipkart product: {asin}")
+    
     payload = {
-        "zone":    settings.BRIGHTDATA_ZONE_FLIPKART,
-        "url":     product_url,
+        "zone":    settings.BRIGHTDATA_ZONE_AMAZON,
+        "url":     url,
         "format":  "raw",
         "country": "IN",
+        "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        }
     }
     return await _make_request(payload)
-
 
 async def scrape_flipkart_reviews(product_url: str) -> Optional[str]:
     """
@@ -197,7 +205,7 @@ async def scrape_flipkart_reviews(product_url: str) -> Optional[str]:
     logger.info(f"Scraping Flipkart reviews: {reviews_url[:80]}")
 
     payload = {
-        "zone":    settings.BRIGHTDATA_ZONE_FLIPKART,
+        "zone":    settings.BRIGHTDATA_ZONE_AMAZON,
         "url":     reviews_url,
         "format":  "raw",
         "country": "IN",
