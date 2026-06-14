@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     # ── Bright Data ────────────────────────────────────────────────────────────
     BRIGHTDATA_API_KEY: str                          # from brightdata.com dashboard
     BRIGHTDATA_ZONE_AMAZON: str = "amazon_in"        # your dataset zone name
-    BRIGHTDATA_ZONE_FLIPKART: str = "flipkart_in"
+    BRIGHTDATA_ZONE_FLIPKART: str = "stoma_flipkart_"
     BRIGHTDATA_BASE_URL: str = "https://api.brightdata.com"
 
     # ── Razorpay ───────────────────────────────────────────────────────────────
