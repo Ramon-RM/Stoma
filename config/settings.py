@@ -53,8 +53,11 @@ class Settings(BaseSettings):
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 60        # 1 hour
     JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 30
 
-    # ── Scraper Service ────────────────────────────────────────────────────────────
-    SCRAPERAPI_API_KEY: str  # Add this to your .env file
+   # ── Bright Data ────────────────────────────────────────────────────────────
+    BRIGHTDATA_API_KEY: str
+    BRIGHTDATA_ZONE_AMAZON: str = "amazon_in"
+    BRIGHTDATA_ZONE_FLIPKART: str = "stoma_flipkart_"
+    BRIGHTDATA_BASE_URL: str = "https://api.brightdata.com"
 
     # ── Razorpay ───────────────────────────────────────────────────────────────
     RAZORPAY_KEY_ID: str                             # rzp_live_xxx or rzp_test_xxx
