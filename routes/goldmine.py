@@ -206,8 +206,8 @@ async def goldmine_search(
             )
             .eq("platform", "amazon")
             .eq("in_stock", True)
-            .not_.is_("opportunity_score", "null")
-            .not_.is_("bsr", "null")
+            #.not_.is_("opportunity_score", "null")
+            #.not_.is_("bsr", "null")
         )
 
         if body.min_price is not None:    query = query.gte("price", body.min_price)
