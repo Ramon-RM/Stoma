@@ -95,7 +95,8 @@ class CreditCost(int, Enum):
 
     # Daily background worker (auto-deducted per tracked ASIN per day)
     DAILY_TRACK_PER_ASIN = 1
-
+     
+    GOLDMINE_SEARCH = 15       # kept for reference, not charged at runtime 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 3. AMAZON.IN FEE TABLES

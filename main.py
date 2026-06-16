@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from config.settings import settings
 from config.database import health_check
-from routes import auth, product_finder, billing, competitor, margin
+from routes import auth, product_finder, billing, competitor, margin, goldmine
 from logs.logger import get_logger
 
 try:
@@ -42,6 +42,7 @@ app.include_router(product_finder.router)
 app.include_router(billing.router)
 app.include_router(competitor.router)
 app.include_router(margin.router)
+app.include_router(goldmine.router)
 
 if _debug_enabled:
     app.include_router(debug_scraper.router)
