@@ -25,9 +25,9 @@ class PlanInfo(BaseModel):
         return [
             cls(
                 plan="starter", name="Starter",
-                price_inr=499, monthly_credits=400, tracker_limit=5,
+                price_inr=99, monthly_credits=250, tracker_limit=5,
                 features=[
-                    "400 credits/month",
+                    "250 credits/month",
                     "Track up to 5 products",
                     "Product Finder",
                     "Margin Calculator",
@@ -36,9 +36,9 @@ class PlanInfo(BaseModel):
             ),
             cls(
                 plan="growth", name="Growth",
-                price_inr=1_499, monthly_credits=1300, tracker_limit=20,
+                price_inr=199, monthly_credits=550, tracker_limit=20,
                 features=[
-                    "1300 credits/month",
+                    "550 credits/month",
                     "Track up to 20 products",
                     "Product Finder + Competitor Tracker",
                     "Daily alerts",
@@ -47,9 +47,9 @@ class PlanInfo(BaseModel):
             ),
             cls(
                 plan="pro", name="Pro",
-                price_inr=3_999, monthly_credits=3_000, tracker_limit=75,
+                price_inr=499, monthly_credits=1100, tracker_limit=75,
                 features=[
-                    "3,000 credits/month",
+                    "1100 credits/month",
                     "Track up to 75 products",
                     "All Phase 1 + Phase 2 features",
                     
@@ -59,9 +59,9 @@ class PlanInfo(BaseModel):
             ),
             cls(
                 plan="scale", name="Scale",
-                price_inr=7_999, monthly_credits=999_999, tracker_limit=250,
+                price_inr=999, monthly_credits=3000, tracker_limit=250,
                 features=[
-                    "Unlimited searches",
+                    "3000 credits/month",
                     "Track up to 250 products",
                     "All features included",
                     
