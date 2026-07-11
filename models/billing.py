@@ -25,7 +25,7 @@ class PlanInfo(BaseModel):
         return [
             cls(
                 plan="starter", name="Starter",
-                price_inr=99, monthly_credits=250, tracker_limit=5,
+                price_inr=2, monthly_credits=250, tracker_limit=5,
                 features=[
                     "250 credits/month",
                     "Track up to 5 products",
