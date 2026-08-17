@@ -52,7 +52,7 @@ async def _research_from_seed(seed_keyword: str, platform: Platform, user_id: st
         suggestions = [seed] + suggestions
 
     keywords = [_build_metrics(kw, platform) for kw in suggestions[:15]]
-    keywords.sort(key=lambda k: k.estimated_search_volume, reverse=True)
+    keywords = _sort_keywords(keywords)
 
     _write_history(user_id, seed, platform, len(keywords))
 
@@ -156,7 +156,7 @@ async def _research_from_asin(asin: str, platform: Platform, user_id: str) -> Ke
     candidate_phrases = _extract_keyword_phrases(title, bullets, brand)
 
     keywords = [_build_metrics(kw, platform) for kw in candidate_phrases[:20]]
-    keywords.sort(key=lambda k: k.estimated_search_volume, reverse=True)
+    keywords = _sort_keywords(keywords)
 
     _write_history(user_id, asin, platform, len(keywords))
 
@@ -214,6 +214,16 @@ def _build_metrics(keyword: str, platform: Platform) -> KeywordMetrics:
         avg_price=avg_price,
         avg_opportunity_score=avg_score,
     )
+
+def _sort_keywords(keywords: list[KeywordMetrics]) -> list[KeywordMetrics]:
+    """
+    Rows backed by a real product_cache match (real avg price, real competition
+    level) are shown before rows with no match data — otherwise keywords with
+    zero signal but an inflated placeholder volume estimate bury the rows that
+    actually have something useful in them. Within each group, highest
+    estimated volume first.
+    """
+    return sorted(keywords, key=lambda k: (k.matching_products > 0, k.estimated_search_volume), reverse=True)
 
 
 def _lookup_cache_stats(keyword: str, platform: Platform) -> tuple[int, Optional[float], Optional[float], str]:
