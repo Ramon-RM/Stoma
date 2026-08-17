@@ -1,0 +1,277 @@
+"""
+services/keyword/research.py
+------------------------------
+Keyword Research — Phase 2.
+
+Two modes, auto-detected from what the user types:
+  1. Seed keyword  -> Amazon.in autosuggest + fallback variants, scored
+                       against product_cache.
+  2. ASIN          -> scrapes that exact product page, extracts candidate
+                       keyword phrases from its title + bullet points,
+                       scores each one the same way. Reverse-ASIN lookup.
+"""
+
+import re
+import json
+from datetime import datetime, timezone
+from typing import Optional
+from config.database import get_anon_client, get_service_client
+from config.constants import Platform
+from services.scraper.brightdata_client import scrape_amazon_suggestions, scrape_amazon_product
+from services.scraper.amazon_scraper import parse_product_page
+from services.product.sales_estimator import estimate_search_volume
+from models.keyword import KeywordMetrics, KeywordSearchResponse
+from logs.logger import get_logger
+
+logger = get_logger(__name__)
+
+ASIN_PATTERN = re.compile(r"^[A-Z0-9]{10}$")
+
+
+def is_asin(value: str) -> bool:
+    """True if the input looks like an Amazon ASIN rather than a search phrase."""
+    return bool(ASIN_PATTERN.match(value.strip().upper()))
+
+
+async def research_keywords(seed_keyword: str, platform: Platform, user_id: str) -> KeywordSearchResponse:
+    raw = seed_keyword.strip()
+
+    if is_asin(raw):
+        return await _research_from_asin(raw.upper(), platform, user_id)
+
+    return await _research_from_seed(raw, platform, user_id)
+
+
+# ── Mode 1: seed keyword -> autosuggest ─────────────────────────────────────
+
+async def _research_from_seed(seed_keyword: str, platform: Platform, user_id: str) -> KeywordSearchResponse:
+    seed = seed_keyword.lower()
+
+    suggestions = await _get_suggestions(seed, platform)
+    if seed not in suggestions:
+        suggestions = [seed] + suggestions
+
+    keywords = [_build_metrics(kw, platform) for kw in suggestions[:15]]
+    keywords.sort(key=lambda k: k.estimated_search_volume, reverse=True)
+
+    _write_history(user_id, seed, platform, len(keywords))
+
+    return KeywordSearchResponse(
+        seed_keyword=seed_keyword,
+        source="seed",
+        platform=platform,
+        product_title=None,
+        keywords=keywords,
+        credits_used=4,
+    )
+
+
+async def _get_suggestions(seed: str, platform: Platform) -> list[str]:
+    suggestions: list[str] = []
+
+    if platform == Platform.AMAZON:
+        try:
+            raw = await scrape_amazon_suggestions(seed)
+            if raw:
+                suggestions = _parse_amazon_suggestions(raw)
+        except Exception as e:
+            logger.warning(f"Amazon suggestion scrape failed for '{seed}': {e}")
+
+    if not suggestions:
+        suggestions = _fallback_variants(seed)
+
+    seen = set()
+    cleaned = []
+    for s in suggestions:
+        s = s.strip().lower()
+        if s and s != seed and s not in seen:
+            seen.add(s)
+            cleaned.append(s)
+    return cleaned
+
+
+def _parse_amazon_suggestions(raw: str) -> list[str]:
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return []
+
+    if isinstance(data, list) and len(data) >= 2 and isinstance(data[1], list):
+        return [str(t) for t in data[1] if isinstance(t, str)]
+
+    if isinstance(data, dict) and isinstance(data.get("suggestions"), list):
+        return [item["value"] for item in data["suggestions"] if isinstance(item, dict) and item.get("value")]
+
+    return []
+
+
+def _fallback_variants(seed: str) -> list[str]:
+    modifiers = ["best", "for men", "for women", "waterproof", "under 500",
+                 "for home", "combo", "set", "small", "large"]
+    return [f"{seed} {m}" for m in modifiers]
+
+
+# ── Mode 2: ASIN -> reverse keyword lookup ──────────────────────────────────
+
+_STOPWORDS = {
+    "the", "a", "an", "and", "or", "of", "with", "for", "in", "on", "to", "by",
+    "is", "are", "this", "that", "from", "your", "you", "it", "its", "at", "as",
+    "be", "was", "were", "pack", "set", "piece", "pieces", "pcs", "new", "free",
+    "size", "color", "colour", "amazon", "com", "inc", "ltd", "pvt",
+}
+
+
+async def _research_from_asin(asin: str, platform: Platform, user_id: str) -> KeywordSearchResponse:
+    if platform != Platform.AMAZON:
+        # Reverse lookup is Amazon-only for now — Flipkart product page parser
+        # isn't built yet (same limitation already exists in finder.py).
+        return KeywordSearchResponse(
+            seed_keyword=asin, source="asin", platform=platform,
+            product_title=None, keywords=[], credits_used=4,
+        )
+
+    try:
+        html = await scrape_amazon_product(asin)
+    except Exception as e:
+        logger.warning(f"ASIN scrape failed for '{asin}': {e}")
+        html = None
+
+    if not html:
+        return KeywordSearchResponse(
+            seed_keyword=asin, source="asin", platform=platform,
+            product_title=None, keywords=[], credits_used=4,
+        )
+
+    product = parse_product_page(html, asin)
+    if not product or not product.get("title"):
+        return KeywordSearchResponse(
+            seed_keyword=asin, source="asin", platform=platform,
+            product_title=None, keywords=[], credits_used=4,
+        )
+
+    title = product.get("title", "")
+    bullets = product.get("bullet_points", []) or []
+    brand = product.get("brand")
+
+    candidate_phrases = _extract_keyword_phrases(title, bullets, brand)
+
+    keywords = [_build_metrics(kw, platform) for kw in candidate_phrases[:20]]
+    keywords.sort(key=lambda k: k.estimated_search_volume, reverse=True)
+
+    _write_history(user_id, asin, platform, len(keywords))
+
+    return KeywordSearchResponse(
+        seed_keyword=asin,
+        source="asin",
+        platform=platform,
+        product_title=title,
+        keywords=keywords,
+        credits_used=4,
+    )
+
+
+def _extract_keyword_phrases(title: str, bullets: list[str], brand: Optional[str] = None) -> list[str]:
+    """
+    Builds 2-word and 3-word candidate phrases from a listing's title + bullets.
+    This is what "reverse-engineers" which keywords a listing is likely targeting.
+    """
+    sources = [title] + bullets
+    phrases: list[str] = []
+    seen = set()
+    brand_lower = brand.lower() if brand else None
+
+    for line in sources:
+        if not line:
+            continue
+        words = re.findall(r"[a-zA-Z]+", line.lower())
+        words = [w for w in words if w not in _STOPWORDS and len(w) > 2]
+        if brand_lower:
+            words = [w for w in words if w != brand_lower]
+
+        for n in (2, 3):
+            for i in range(len(words) - n + 1):
+                phrase = " ".join(words[i:i + n])
+                if phrase not in seen:
+                    seen.add(phrase)
+                    phrases.append(phrase)
+
+    return phrases
+
+
+# ── Shared scoring ───────────────────────────────────────────────────────────
+
+def _build_metrics(keyword: str, platform: Platform) -> KeywordMetrics:
+    word_count = len(keyword.split())
+    matching, avg_price, avg_score, comp = _lookup_cache_stats(keyword, platform)
+    volume = estimate_search_volume(keyword, matching if matching else 100)
+
+    return KeywordMetrics(
+        keyword=keyword,
+        word_count=word_count,
+        estimated_search_volume=volume,
+        competition_level=comp,
+        matching_products=matching,
+        avg_price=avg_price,
+        avg_opportunity_score=avg_score,
+    )
+
+
+def _lookup_cache_stats(keyword: str, platform: Platform) -> tuple[int, Optional[float], Optional[float], str]:
+    try:
+        db = get_anon_client()
+        res = (
+            db.table("product_cache")
+            .select("price, opportunity_score, competition_level")
+            .eq("platform", platform.value)
+            .ilike("title", f"%{keyword}%")
+            .limit(50)
+            .execute()
+        )
+        rows = res.data or []
+        if not rows:
+            return 0, None, None, "unknown"
+
+        prices = [r["price"] for r in rows if r.get("price")]
+        scores = [r["opportunity_score"] for r in rows if r.get("opportunity_score")]
+        levels = [r["competition_level"] for r in rows if r.get("competition_level")]
+
+        avg_price = round(sum(prices) / len(prices), 2) if prices else None
+        avg_score = round(sum(scores) / len(scores), 1) if scores else None
+
+        low, high = levels.count("low"), levels.count("high")
+        comp = "low" if low > high else "high" if high > low else ("medium" if levels else "unknown")
+
+        return len(rows), avg_price, avg_score, comp
+    except Exception as e:
+        logger.warning(f"Keyword cache lookup failed (non-fatal): {e}")
+        return 0, None, None, "unknown"
+
+
+def _write_history(user_id: str, seed: str, platform: Platform, result_count: int) -> None:
+    try:
+        db = get_service_client()
+        db.table("keyword_cache").insert({
+            "user_id":      user_id,
+            "seed_keyword": seed,
+            "platform":     platform.value,
+            "result_count": result_count,
+            "searched_at":  datetime.now(timezone.utc).isoformat(),
+        }).execute()
+    except Exception as e:
+        logger.warning(f"Keyword history write failed (non-fatal): {e}")
+
+
+def get_search_history(user_id: str) -> list[dict]:
+    try:
+        db = get_anon_client()
+        res = (
+            db.table("keyword_cache")
+            .select("seed_keyword, platform, result_count, searched_at")
+            .eq("user_id", user_id)
+            .order("searched_at", desc=True)
+            .limit(20)
+            .execute()
+        )
+        return res.data or []
+    except Exception:
+        return []

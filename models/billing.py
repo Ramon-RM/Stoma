@@ -25,44 +25,46 @@ class PlanInfo(BaseModel):
         return [
             cls(
                 plan="starter", name="Starter",
-                price_inr=99, monthly_credits=250, tracker_limit=5,
+                price_inr=499, monthly_credits=550, tracker_limit=20,
                 features=[
-                    "250 credits/month",
-                    "Track up to 5 products",
+                    "550 credits/month",
+                    "Track up to 20 products",
                     "Product Finder",
                     "Margin Calculator",
+                    "Competitor Tracker",
                     
                 ],
             ),
             cls(
                 plan="growth", name="Growth",
-                price_inr=199, monthly_credits=550, tracker_limit=20,
+                price_inr=499, monthly_credits=550, tracker_limit=20,
                 features=[
                     "550 credits/month",
                     "Track up to 20 products",
-                    "Product Finder + Competitor Tracker",
-                    "Daily alerts",
-                    
+                    "Product Finder",
+                    "Margin Calculator"
+                    "Competitor Tracker",
                 ],
             ),
             cls(
                 plan="pro", name="Pro",
-                price_inr=499, monthly_credits=1100, tracker_limit=75,
+                price_inr=999, monthly_credits=1200, tracker_limit=55,
                 features=[
-                    "1100 credits/month",
-                    "Track up to 75 products",
-                    "All Phase 1 + Phase 2 features",
+                    "1200 credits/month",
+                    "Track up to 55 products",
+                    "Product Finder",
+                    "Margin Calculator",
+                    "Competitor Research",
                     
-                    "Sales Estimator",
                     
                 ],
             ),
             cls(
                 plan="scale", name="Scale",
-                price_inr=999, monthly_credits=3000, tracker_limit=250,
+                price_inr=1999, monthly_credits=3000, tracker_limit=90,
                 features=[
                     "3000 credits/month",
-                    "Track up to 250 products",
+                    "Track up to 90 products",
                     "All features included",
                     
                     

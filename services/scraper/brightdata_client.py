@@ -152,6 +152,23 @@ async def scrape_amazon_bsr(category_url: str) -> Optional[str]:
     return await _make_request(payload)
 
 
+async def scrape_amazon_suggestions(keyword: str) -> Optional[str]:
+    """
+    Scrapes Amazon.in's autosuggest/completion endpoint for a keyword.
+    Returns raw JSON/JSONP text — parsed by services/keyword/research.py.
+    """
+    url = f"https://completion.amazon.in/search/complete?search-alias=aps&client=amazon-search-ui&mkt=44571&q={keyword.replace(' ', '+')}"
+    logger.info(f"Scraping Amazon suggestions: '{keyword}'")
+
+    payload = {
+        "zone":    settings.BRIGHTDATA_ZONE_AMAZON,
+        "url":     url,
+        "format":  "raw",
+        "country": "IN",
+    }
+    return await _make_request(payload)
+
+
 # ── Flipkart ──────────────────────────────────────────────────────────────
 
 async def scrape_flipkart_search(keyword: str, page: int = 1) -> Optional[str]:
