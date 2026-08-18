@@ -227,13 +227,33 @@ def _sort_keywords(keywords: list[KeywordMetrics]) -> list[KeywordMetrics]:
 
 
 def _lookup_cache_stats(keyword: str, platform: Platform) -> tuple[int, Optional[float], Optional[float], str]:
+    """
+    Looks up product_cache for products related to this keyword.
+
+    Matches on ANY significant word in the keyword (not the whole phrase as one
+    exact substring). Requiring the full 2-3 word phrase to appear verbatim in
+    a title almost never happens by chance, so nearly every row came back
+    "Unknown" with dashes for price/products. Matching on individual words
+    means "slim fit" finds products with "slim" OR "fit" in the title — much
+    broader coverage, at the cost of being a looser signal than an exact
+    phrase match would be. A keyword made of pure filler/marketing words that
+    don't correspond to any real product category (e.g. "luxury project")
+    will still correctly come back with no matches — that's not something to
+    paper over with invented numbers.
+    """
     try:
         db = get_anon_client()
+        words = [w for w in keyword.split() if len(w) > 2]
+        if not words:
+            words = [keyword]
+
+        or_filter = ",".join(f"title.ilike.%{w}%" for w in words)
+
         res = (
             db.table("product_cache")
             .select("price, opportunity_score, competition_level")
             .eq("platform", platform.value)
-            .ilike("title", f"%{keyword}%")
+            .or_(or_filter)
             .limit(50)
             .execute()
         )
@@ -252,8 +272,9 @@ def _lookup_cache_stats(keyword: str, platform: Platform) -> tuple[int, Optional
         comp = "low" if low > high else "high" if high > low else ("medium" if levels else "unknown")
 
         return len(rows), avg_price, avg_score, comp
+
     except Exception as e:
-        logger.warning(f"Keyword cache lookup failed (non-fatal): {e}")
+        logger.warning(f"Cache stats lookup failed for '{keyword}': {e}")
         return 0, None, None, "unknown"
 
 
