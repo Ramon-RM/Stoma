@@ -14,12 +14,6 @@ from config.database import health_check
 from routes import auth, product_finder, billing, competitor, margin, goldmine, keywords
 from logs.logger import get_logger
 
-try:
-    from routes import debug_scraper
-    _debug_enabled = True
-except ImportError:
-    _debug_enabled = False
-
 logger = get_logger(__name__)
 
 app = FastAPI(
@@ -44,9 +38,6 @@ app.include_router(competitor.router)
 app.include_router(margin.router)
 app.include_router(goldmine.router)
 app.include_router(keywords.router)
-
-if _debug_enabled:
-    app.include_router(debug_scraper.router)
 
 
 @app.get("/health", tags=["system"])
