@@ -10,10 +10,15 @@ Endpoints:
   POST /auth/login    → get tokens
   POST /auth/refresh  → new access token from refresh token
   GET  /auth/me       → current user profile
+
+NOTE: db.auth.* calls (sign_up, sign_in_with_password) stay on the anon client —
+that's the correct client for actual credential verification. Reads of profiles/
+credits tables use get_service_client(), for the same RLS reason documented in
+services/auth/dependencies.py.
 """
 
 from fastapi import APIRouter, HTTPException, status, Depends
-from config.database import get_anon_client
+from config.database import get_anon_client, get_service_client
 from services.auth.jwt_handler import create_access_token, create_refresh_token, verify_refresh_token
 from services.auth.dependencies import get_current_user
 from models.user import UserSignup, UserLogin, TokenResponse, TokenRefresh, UserResponse
@@ -76,9 +81,9 @@ async def login(body: UserLogin):
     Authenticates with Supabase, returns JWT tokens.
     Supabase verifies email + password — we never see the password.
     """
-    db = get_anon_client()
+    auth_db = get_anon_client()
     try:
-        res = db.auth.sign_in_with_password({
+        res = auth_db.auth.sign_in_with_password({
             "email":    body.email,
             "password": body.password,
         })
@@ -98,7 +103,8 @@ async def login(body: UserLogin):
     user_id = res.user.id
     email   = res.user.email
 
-    # Fetch plan + credits from our profiles table
+    # Fetch plan + credits from our profiles table (service client — see file header note)
+    db = get_service_client()
     try:
         profile_res = (
             db.table("profiles")
@@ -153,7 +159,7 @@ async def refresh_token(body: TokenRefresh):
             detail="Refresh token is invalid or expired. Please log in again."
         )
 
-    db = get_anon_client()
+    db = get_service_client()
     try:
         profile_res = (
             db.table("profiles")

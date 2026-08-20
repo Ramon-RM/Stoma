@@ -17,11 +17,17 @@ Usage in a route:
 
 Returns a dict with: id, email, plan, credits
 Raises HTTP 401 if token is missing, invalid, or expired.
+
+NOTE: uses get_service_client() (not get_anon_client()) to read profiles/credits.
+This is intentional — RLS on these tables requires a per-request user JWT that
+Supabase's anon client here never carries, so RLS would otherwise silently return
+zero rows for every authenticated request. Every query below already filters by
+the verified user_id from the JWT, so this stays scoped to the caller's own data.
 """
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from config.database import get_anon_client
+from config.database import get_service_client
 from services.auth.jwt_handler import verify_access_token
 
 # Reads Bearer token from Authorization header automatically
@@ -60,7 +66,7 @@ async def get_current_user(
     # Fetch current plan + credit balance from DB
     # We do this on every request so plan downgrades take effect immediately
     try:
-        db = get_anon_client()
+        db = get_service_client()
 
         profile_res = (
             db.table("profiles")
