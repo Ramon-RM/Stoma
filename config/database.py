@@ -1,7 +1,7 @@
 """
 config/database.py
 ------------------
-Supabase client setup for Stoma backend.
+Supabase client setup for Stoma backend (It's important).
 
 Two clients:
   - anon_client   → uses SUPABASE_ANON_KEY.  For operations scoped to the
