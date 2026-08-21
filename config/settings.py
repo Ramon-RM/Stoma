@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     BSR_REFRESH_INTERVAL_HOURS: int = 6
     ALERT_CHECK_HOUR: int = 0                        # midnight IST
 
+    # ── Internal automation ───────────────────────────────────────────────────
+    INTERNAL_CRON_SECRET: str = ""                   # shared secret for /internal/* endpoints (cron-job.org)
+
     # ── Claude API (Phase 2+) ─────────────────────────────────────────────────
     ANTHROPIC_API_KEY: str = ""                      # empty until Phase 2
 

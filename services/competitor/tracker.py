@@ -24,6 +24,7 @@ from models.competitor import (
     CompetitorSnapshot
 )
 from logs.logger import get_logger
+from services.competitor.alert_engine import run_alert_check_for_asin
 
 logger = get_logger(__name__)
 
@@ -419,3 +420,73 @@ def _get_user_plan(user_id: str) -> str:
         return res.data["plan"] if res.data else "starter"
     except Exception:
         return "starter"
+
+async def refresh_all_tracked_products(max_per_run: int = 100) -> dict:
+    """
+    Re-scrapes every DISTINCT ASIN currently on ANY user's watchlist, writes
+    one new snapshot per ASIN (not per user — avoids scraping the same
+    product twice just because two users both track it), updates
+    last_known_* for every watchlist row referencing that ASIN, and runs the
+    alert check so price/BSR/stock changes actually generate alerts.
+
+    Called by /internal/refresh-snapshots, which cron-job.org hits once a
+    day (same account already pinging /health every 5 minutes).
+
+    Processes oldest-last_updated-first, capped at max_per_run per call, so
+    a single run can't time out even if the watchlist grows large — the
+    next scheduled run picks up whatever's left.
+    """
+    db = get_service_client()
+
+    rows = (
+        db.table("competitor_watchlist")
+        .select("asin, platform, last_updated")
+        .order("last_updated", desc=False)
+        .execute()
+    ).data or []
+
+    seen = set()
+    targets = []
+    for r in rows:
+        key = (r["asin"], r["platform"])
+        if key not in seen:
+            seen.add(key)
+            targets.append(key)
+        if len(targets) >= max_per_run:
+            break
+
+    refreshed, failed, alerts_created = 0, 0, 0
+
+    for asin, platform_str in targets:
+        try:
+            platform = Platform(platform_str)
+            product_data = await _scrape_product(asin, platform)
+            if not product_data:
+                failed += 1
+                continue
+
+            _write_snapshot(asin, platform, product_data)
+
+            db.table("competitor_watchlist").update({
+                "last_known_price":        product_data.get("price", 0),
+                "last_known_bsr":          product_data.get("bsr"),
+                "last_known_rating":       product_data.get("rating", 0),
+                "last_known_review_count": product_data.get("review_count", 0),
+                "last_known_in_stock":     product_data.get("in_stock", True),
+                "last_updated":            datetime.now(timezone.utc).isoformat(),
+            }).eq("asin", asin).eq("platform", platform_str).execute()
+
+            alerts_created += run_alert_check_for_asin(asin, platform)
+            refreshed += 1
+        except Exception as e:
+            logger.error(f"Bulk refresh failed for {asin}: {e}")
+            failed += 1
+
+    logger.info(f"Bulk refresh: {refreshed} refreshed, {failed} failed, {alerts_created} alerts created")
+
+    return {
+        "refreshed": refreshed,
+        "failed": failed,
+        "alerts_created": alerts_created,
+        "total_candidates": len(targets),
+    }
