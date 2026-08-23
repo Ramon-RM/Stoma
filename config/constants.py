@@ -98,6 +98,8 @@ class CreditCost(int, Enum):
      
     GOLDMINE_SEARCH = 15       # kept for reference, not charged at runtime 
 
+    TRENDING_INTEL_QUERY = 30  # AI trending/goldmine-style query — Scale plan only
+
 # ══════════════════════════════════════════════════════════════════════════════
 # 3. AMAZON.IN FEE TABLES
 # ══════════════════════════════════════════════════════════════════════════════
@@ -337,3 +339,11 @@ COMPETITION_LOW_MAX_SELLERS:  int = 10   # ≤10 sellers = low competition
 COMPETITION_MED_MAX_SELLERS:  int = 30   # 11-30 = medium
 COMPETITION_LOW_MAX_REVIEWS:  int = 100  # top product ≤100 reviews = low barrier
 COMPETITION_MED_MAX_REVIEWS:  int = 500
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 9. TRENDING INTELLIGENCE (Scale plan only)
+# ══════════════════════════════════════════════════════════════════════════════
+
+TRENDING_INTEL_MIN_PLAN = Plan.SCALE   # feature gate — only this plan can call it
+TRENDING_INTEL_RESULTS_PER_QUERY = 5
+TRENDING_INTEL_LOOKBACK_DAYS = 45      # how far back we look for rank-movement signal

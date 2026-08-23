@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     BRIGHTDATA_ZONE_AMAZON: str = "amazon_in"
     BRIGHTDATA_ZONE_FLIPKART: str = "stoma_flipkart_"
     BRIGHTDATA_BASE_URL: str = "https://api.brightdata.com"
+    BRIGHTDATA_BESTSELLER_DATASET_ID: str = ""   # e.g. gd_l1vijixj9g2vp7563
 
     # ── Razorpay ───────────────────────────────────────────────────────────────
     RAZORPAY_KEY_ID: str                             # rzp_live_xxx or rzp_test_xxx
@@ -78,6 +79,9 @@ class Settings(BaseSettings):
     # ── Claude API (Phase 2+) ─────────────────────────────────────────────────
     ANTHROPIC_API_KEY: str = ""                      # empty until Phase 2
 
+    # ── Groq (Trending Intelligence) ──────────────────────────────────────────
+    GROQ_API_KEY: str = ""
+    GROQ_MODEL: str = "openai/gpt-oss-120b"
     # ─── Computed helpers ──────────────────────────────────────────────────────
     @property
     def allowed_origins_list(self) -> list[str]:
