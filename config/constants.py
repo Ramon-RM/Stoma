@@ -38,7 +38,7 @@ PLAN_PRICE_INR: dict[Plan, int] = {
     Plan.STARTER: 499,
     Plan.GROWTH:  499,
     Plan.PRO:     999,
-    Plan.SCALE:   1,
+    Plan.SCALE:   2999,
 }
 
 # Credits issued at the start of each billing month
