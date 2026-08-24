@@ -281,12 +281,16 @@ async def scrape_bestseller_dataset(category_url: str, limit: int = 60) -> Optio
     try:
         async with httpx.AsyncClient(timeout=SCRAPER_TIMEOUT_SEC) as client:
             res = await client.post(BESTSELLER_DISCOVER_URL, headers=headers, params=params, json=body)
+            logger.info(f"Bestseller discover response: status={res.status_code} body={res.text[:500]}")
             if res.status_code != 200:
-                logger.error(f"Bestseller discover failed {res.status_code}: {res.text[:200]}")
+                logger.error(f"Bestseller discover failed {res.status_code}: {res.text[:500]}")
                 return None
             data = res.json()
             rows = data if isinstance(data, list) else data.get("results", [])
             return rows[:limit]
+    except httpx.TimeoutException:
+        logger.error(f"Bestseller discover TIMED OUT for '{category_url}' after {SCRAPER_TIMEOUT_SEC}s")
+        return None
     except Exception as e:
-        logger.error(f"scrape_bestseller_dataset failed for '{category_url}': {e}")
+        logger.error(f"scrape_bestseller_dataset failed for '{category_url}': {type(e).__name__}: {str(e)}")
         return None

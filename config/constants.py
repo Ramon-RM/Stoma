@@ -43,10 +43,10 @@ PLAN_PRICE_INR: dict[Plan, int] = {
 
 # Credits issued at the start of each billing month
 PLAN_MONTHLY_CREDITS: dict[Plan, int] = {
-    Plan.STARTER: 550,
-    Plan.GROWTH:  550,
-    Plan.PRO:     1200,
-    Plan.SCALE:   3000,   # effectively unlimited
+    Plan.STARTER: 225,
+    Plan.GROWTH:  225,
+    Plan.PRO:     600,
+    Plan.SCALE:   1500,   # effectively unlimited
 }
 
 # Max ASINs / products a user can track simultaneously
