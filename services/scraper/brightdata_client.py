@@ -244,76 +244,49 @@ async def scrape_flipkart_reviews(product_url: str) -> Optional[str]:
         
     return html
 
-# ── Bright Data Datasets API — filtered/live pull, pay-per-record ──────────
-# Used by Trending Intelligence: instead of buying the full 171M-row dataset,
-# we trigger a FILTERED collection (by category + country) and only pay for
-# the records actually returned.
+# ── Bright Data "Discover by best sellers url" — live, synchronous, pay-per-record ──
+# Used by Trending Intelligence. Different from the Web Unlocker functions above —
+# this hits Bright Data's Datasets API directly (not the /request proxy endpoint),
+# because this specific scraper returns structured JSON in one synchronous call.
 
-DATASET_TRIGGER_URL = "https://api.brightdata.com/datasets/v3/trigger"
-DATASET_PROGRESS_URL = "https://api.brightdata.com/datasets/v3/progress"
-DATASET_SNAPSHOT_URL = "https://api.brightdata.com/datasets/v3/snapshot"
+BESTSELLER_DISCOVER_URL = "https://api.brightdata.com/datasets/v3/scrape"
+BESTSELLER_SCRAPER_DATASET_ID = "gd_l7q7dkf244hwjntr0"
 
 
-async def scrape_bestseller_dataset(category: str, limit: int = 100) -> Optional[list[dict]]:
+async def scrape_bestseller_dataset(category_url: str, limit: int = 60) -> Optional[list[dict]]:
     """
-    Triggers a filtered pull from the Amazon Best Seller Products dataset,
-    scoped to one category and India, capped at `limit` records to control cost.
-    Polls until the snapshot is ready, then returns the parsed rows.
-    Returns None on failure — caller must handle gracefully.
+    Live, synchronous pull from Bright Data's "Discover by best sellers url" scraper.
+    Pay-per-record ($1.50/1k). Takes a real Amazon.in bestseller category page URL
+    and returns the current live best-seller list for that category, directly in
+    the response — no polling needed.
     """
-    if not settings.BRIGHTDATA_BESTSELLER_DATASET_ID:
-        logger.error("BRIGHTDATA_BESTSELLER_DATASET_ID not set")
-        return None
-
     headers = {
         "Authorization": f"Bearer {settings.BRIGHTDATA_API_KEY}",
         "Content-Type": "application/json",
     }
     params = {
-        "dataset_id": settings.BRIGHTDATA_BESTSELLER_DATASET_ID,
-        "format": "json",
+        "dataset_id": BESTSELLER_SCRAPER_DATASET_ID,
+        "notify": "false",
+        "include_errors": "true",
+        "type": "discover_new",
+        "discover_by": "best_sellers_url",
+    }
+    body = {
+        "input": [
+            {"category_url": category_url, "zipcode": ""}
+        ],
         "limit_per_input": str(limit),
     }
-    body = [{"category": category, "country": "IN"}]
 
     try:
         async with httpx.AsyncClient(timeout=SCRAPER_TIMEOUT_SEC) as client:
-            trigger_res = await client.post(DATASET_TRIGGER_URL, headers=headers, params=params, json=body)
-            if trigger_res.status_code != 200:
-                logger.error(f"Bestseller dataset trigger failed {trigger_res.status_code}: {trigger_res.text[:200]}")
+            res = await client.post(BESTSELLER_DISCOVER_URL, headers=headers, params=params, json=body)
+            if res.status_code != 200:
+                logger.error(f"Bestseller discover failed {res.status_code}: {res.text[:200]}")
                 return None
-
-            snapshot_id = trigger_res.json().get("snapshot_id")
-            if not snapshot_id:
-                logger.error("No snapshot_id returned from dataset trigger")
-                return None
-
-            # Poll progress — filtered pulls are usually fast (seconds to ~2 min)
-            for attempt in range(24):
-                await asyncio.sleep(5)
-                prog_res = await client.get(f"{DATASET_PROGRESS_URL}/{snapshot_id}", headers=headers)
-                if prog_res.status_code != 200:
-                    continue
-                status_val = prog_res.json().get("status")
-                if status_val == "ready":
-                    break
-                if status_val == "failed":
-                    logger.error(f"Bestseller snapshot {snapshot_id} failed")
-                    return None
-            else:
-                logger.error(f"Bestseller snapshot {snapshot_id} timed out")
-                return None
-
-            snap_res = await client.get(
-                f"{DATASET_SNAPSHOT_URL}/{snapshot_id}", headers=headers, params={"format": "json"}
-            )
-            if snap_res.status_code != 200:
-                logger.error(f"Snapshot download failed {snap_res.status_code}")
-                return None
-
-            data = snap_res.json()
-            return data if isinstance(data, list) else None
-
+            data = res.json()
+            rows = data if isinstance(data, list) else data.get("results", [])
+            return rows[:limit]
     except Exception as e:
-        logger.error(f"scrape_bestseller_dataset failed for '{category}': {e}")
+        logger.error(f"scrape_bestseller_dataset failed for '{category_url}': {e}")
         return None

@@ -1,21 +1,25 @@
 """
 services/trending/intelligence.py
 ------------------------------------
-Trending Intelligence — pay-per-scrape version.
+Trending Intelligence — pay-per-scrape, live version.
+
+Handles open-ended seller questions:
+  - "Which category is trending for Diwali?"
+  - "What colour of yoga mats is trending right now?"
+  - "Most popular products under ₹500"
+  - "Best budget kitchen products right now"
+  - literally anything — the AI extracts category + optional price/keyword
+    constraints, we scrape real live data, AI picks the final 5 from real rows.
 
 Flow:
-  1. AI (Groq) reads the user's question and decides WHICH categories are
-     relevant and WHY (e.g. "next month is September -> Big Billion Days /
-     festive season in India -> home_kitchen, beauty, electronics").
-  2. We check bestseller_snapshots cache first (today's date) — if we
-     already scraped that category today, reuse it, don't pay again.
-  3. If not cached, we trigger a LIVE filtered Bright Data scrape for each
-     category the AI picked (capped, so cost stays controlled) and store
-     the results in bestseller_snapshots as today's snapshot.
-  4. AI reasons over the real scraped rows and picks the final 5
-     categories OR 5 products (depending on what the user asked), with a
-     short "why" for each. AI never invents ASINs or categories — it can
-     only pick from what was actually scraped.
+  1. AI (Groq) reads the question, decides which categories are relevant,
+     and extracts any price/keyword constraints mentioned.
+  2. Cache check (today's date) — reuse if already scraped today.
+  3. If not cached, live-scrape via Bright Data's synchronous bestseller
+     discover endpoint, store as today's snapshot.
+  4. AI picks final 5 from REAL scraped rows only — applying any price/
+     keyword constraints as a hard filter before the AI even sees them,
+     so it physically cannot violate a stated budget constraint.
 """
 
 import json
@@ -30,30 +34,45 @@ from logs.logger import get_logger
 
 logger = get_logger(__name__)
 
-# Cap how many categories we'll actually scrape per query — controls cost.
 MAX_CATEGORIES_PER_QUERY = 4
 SCRAPE_LIMIT_PER_CATEGORY = 60
 
 ALL_CATEGORY_SLUGS = [c for c in AMAZON_REFERRAL_FEES.keys() if c != "default"]
 
+# Real Amazon.in bestseller category URLs — verified manually, not guessed.
+# Add more here as you confirm them via amazon.in/gp/bestsellers/ in-browser.
+AMAZON_IN_BESTSELLER_URLS: dict[str, str] = {
+    # fill in as you confirm real URLs — e.g.:
+    # "home_kitchen": "https://www.amazon.in/gp/bestsellers/kitchen",
+    # "beauty": "https://www.amazon.in/gp/bestsellers/beauty",
+}
+
 
 async def answer_trending_query(user_id: str, question: str, category_filter: Optional[str]) -> TrendingQueryResponse:
-    # Step 1 — AI decides which categories are relevant to the question
-    plan = await _plan_categories(question, category_filter)
+    plan = await _plan_query(question, category_filter)
     if not plan or not plan.get("categories"):
         return TrendingQueryResponse(
             question=question,
             answer="Couldn't figure out which categories to check for that question — "
-                   "try naming a category or asking about a specific season/festival.",
+                   "try naming a category, a product type, or a price range.",
             products=[],
             credits_used=0,
         )
 
-    categories = plan["categories"][:MAX_CATEGORIES_PER_QUERY]
-    reasoning = plan.get("reasoning", "")
-    wants_products = plan.get("wants_products", True)
+    categories = [c for c in plan["categories"][:MAX_CATEGORIES_PER_QUERY] if c in AMAZON_IN_BESTSELLER_URLS]
+    if not categories:
+        return TrendingQueryResponse(
+            question=question,
+            answer="That category isn't covered by live data yet — try a broader or different category.",
+            products=[],
+            credits_used=0,
+        )
 
-    # Step 2 & 3 — get real data, cache or scrape live
+    reasoning = plan.get("reasoning", "")
+    max_price = plan.get("max_price")     # e.g. "under ₹500" -> 500
+    min_price = plan.get("min_price")
+    keyword = plan.get("keyword")          # e.g. "yoga mat" mentioned specifically
+
     all_rows: list[dict] = []
     for cat in categories:
         rows = await _get_or_scrape_category(cat)
@@ -62,23 +81,31 @@ async def answer_trending_query(user_id: str, question: str, category_filter: Op
     if not all_rows:
         return TrendingQueryResponse(
             question=question,
-            answer="Live data pull didn't return results for those categories right now — "
-                   "please try again in a moment.",
+            answer="Live data pull didn't return results for those categories right now — please try again shortly.",
             products=[],
             credits_used=0,
         )
 
-    # Step 4 — AI picks the final 5 + writes the answer, grounded only in real rows
-    final = await _select_final_answer(question, reasoning, all_rows, wants_products)
-    if not final:
+    # Hard filter BEFORE the AI sees the rows — guarantees constraints like
+    # "under ₹500" can never be violated by the AI's picks, since rows that
+    # don't qualify are removed here, not left to the model's judgement.
+    filtered_rows = _apply_constraints(all_rows, max_price, min_price, keyword)
+    if not filtered_rows:
         return TrendingQueryResponse(
             question=question,
-            answer="Analysis failed — please try again.",
+            answer="No live products matched that constraint right now — try a wider price range or different category.",
             products=[],
             credits_used=0,
         )
 
-    products = _build_products_from_selection(all_rows, final.get("selected_asins", []))
+    final = await _select_final_answer(question, reasoning, filtered_rows)
+    if not final:
+        return TrendingQueryResponse(
+            question=question, answer="Analysis failed — please try again.",
+            products=[], credits_used=0,
+        )
+
+    products = _build_products_from_selection(filtered_rows, final.get("selected_asins", []))
     answer_text = final.get("answer", "").strip() or reasoning or "Here's what the data shows."
 
     _log_query(user_id, question, answer_text, ",".join(categories), [p.asin for p in products])
@@ -93,25 +120,25 @@ async def answer_trending_query(user_id: str, question: str, category_filter: Op
     )
 
 
-# ── Step 1: AI plans which categories to check ───────────────────────────────
+# ── Step 1: AI plans categories + extracts any price/keyword constraints ────
 
-async def _plan_categories(question: str, category_filter: Optional[str]) -> Optional[dict]:
+async def _plan_query(question: str, category_filter: Optional[str]) -> Optional[dict]:
     system_prompt = (
-        "You are Stoma's Amazon India market analyst. A seller asks a question about "
-        "what's trending or about to trend. You must pick which Amazon categories to "
-        "investigate to answer it — using real-world context (upcoming Indian festivals: "
-        "Diwali, Big Billion Days, Republic Day, Holi, wedding season, back-to-school, "
-        "monsoon, summer) and today being " + date.today().isoformat() + ". "
+        "You are Stoma's Amazon India market analyst. A seller asks ANYTHING about "
+        "products, trends, or categories — could be about seasons/festivals, price "
+        "budgets, specific product types, colours, or general 'what's popular' "
+        "questions. Extract what they actually want. Today is " + date.today().isoformat() + ". "
         "Respond ONLY as JSON: "
-        '{"categories": ["slug1","slug2"], "reasoning": "1-3 sentences explaining WHY these '
-        'categories, referencing the season/festival/context", "wants_products": true}. '
-        "Set wants_products to false if the user is asking about categories/sub-niches in "
-        "general terms rather than specific products. "
+        '{"categories": ["slug1","slug2"], '
+        '"reasoning": "1-3 sentences on why these categories/context (festival, season, budget)", '
+        '"max_price": null or a number if they mention a price ceiling (e.g. "under 500" -> 500), '
+        '"min_price": null or a number if they mention a price floor, '
+        '"keyword": null or a specific product type/colour mentioned (e.g. "yoga mat", "black")}. '
         f"Valid category slugs (pick ONLY from this list): {', '.join(ALL_CATEGORY_SLUGS)}. "
-        "Pick 1 to 4 categories max, the ones most relevant to the question."
+        "Pick 1 to 4 categories most relevant to the question — if the question names "
+        "a specific product (e.g. 'yoga mats'), pick the category it most likely belongs to."
     )
     user_prompt = json.dumps({"question": question, "forced_category": category_filter})
-
     return await ask_groq_json(system_prompt, user_prompt)
 
 
@@ -123,13 +150,16 @@ async def _get_or_scrape_category(category: str) -> list[dict]:
         logger.info(f"Trending: cache hit for '{category}' ({len(cached)} rows)")
         return cached
 
+    bestseller_url = AMAZON_IN_BESTSELLER_URLS.get(category)
+    if not bestseller_url:
+        return []
+
     logger.info(f"Trending: live scraping '{category}' — pay-per-record")
-    raw = await scrape_bestseller_dataset(category, limit=SCRAPE_LIMIT_PER_CATEGORY)
+    raw = await scrape_bestseller_dataset(bestseller_url, limit=SCRAPE_LIMIT_PER_CATEGORY)
     if not raw:
         return []
 
-    rows = _normalise_and_cache(category, raw)
-    return rows
+    return _normalise_and_cache(category, raw)
 
 
 def _read_today_cache(category: str) -> list[dict]:
@@ -176,14 +206,11 @@ def _normalise_and_cache(category: str, raw_rows: list[dict]) -> list[dict]:
             continue
         title = item.get("title", "")
         rows.append({
-            "asin": asin,
-            "platform": "amazon",
-            "title": title,
-            "brand": item.get("brand"),
-            "category": category,
+            "asin": asin, "platform": "amazon", "title": title,
+            "brand": item.get("brand"), "category": category,
             "subcategory": item.get("subcategory") or item.get("category_name"),
             "color": _extract_color(title),
-            "price": _to_float(item.get("final_price") or item.get("initial_price") or item.get("price")),
+            "price": _to_float(item.get("final_price") or item.get("price") or item.get("initial_price")),
             "rating": _to_float(item.get("rating")),
             "review_count": _to_int(item.get("reviews_count") or item.get("review_count")) or 0,
             "bsr_rank": _to_int(item.get("rank") or item.get("bsr")) or idx,
@@ -217,10 +244,25 @@ def _to_int(v) -> Optional[int]:
         return None
 
 
-# ── Step 4: AI picks final answer from real scraped rows only ───────────────
+# ── Hard constraint filter — applied BEFORE the AI ever sees the rows ───────
 
-async def _select_final_answer(question: str, reasoning: str, rows: list[dict], wants_products: bool) -> Optional[dict]:
-    # Compact the rows so we don't blow the token budget — only fields AI needs to judge
+def _apply_constraints(
+    rows: list[dict], max_price: Optional[float], min_price: Optional[float], keyword: Optional[str]
+) -> list[dict]:
+    filtered = rows
+    if max_price is not None:
+        filtered = [r for r in filtered if r.get("price") and r["price"] <= max_price]
+    if min_price is not None:
+        filtered = [r for r in filtered if r.get("price") and r["price"] >= min_price]
+    if keyword:
+        kw = keyword.lower()
+        filtered = [r for r in filtered if kw in (r.get("title") or "").lower()]
+    return filtered
+
+
+# ── Step 4: AI picks final answer from real, already-filtered rows only ─────
+
+async def _select_final_answer(question: str, reasoning: str, rows: list[dict]) -> Optional[dict]:
     compact = [
         {
             "asin": r["asin"], "title": r["title"][:100], "category": r["category"],
@@ -232,20 +274,17 @@ async def _select_final_answer(question: str, reasoning: str, rows: list[dict], 
     ]
 
     system_prompt = (
-        "You are Stoma's Amazon India analyst. You are given real scraped best-seller rows "
-        "and must answer the seller's question using ONLY this data — never invent an ASIN, "
-        "category, or fact not present in the rows. "
-        f"Select exactly {TRENDING_INTEL_RESULTS_PER_QUERY} of the strongest ASINs from the "
-        "data that best answer the question (best combination of low bsr_rank, high rating, "
-        "strong review_count, and relevance). "
-        'Respond ONLY as JSON: {"answer": "3-5 sentence direct answer to the question, India-focused, '
-        'mention the reasoning about season/festival if relevant", '
+        "You are Stoma's Amazon India analyst. You are given real scraped best-seller rows, "
+        "already filtered to match the seller's stated constraints (price/keyword). Answer "
+        "using ONLY this data — never invent an ASIN or fact not present. "
+        f"Select exactly {TRENDING_INTEL_RESULTS_PER_QUERY} of the strongest ASINs (best "
+        "combination of low bsr_rank, high rating, strong review_count, relevance). "
+        'Respond ONLY as JSON: {"answer": "3-5 sentence direct answer, India-focused", '
         '"selected_asins": ["asin1","asin2","asin3","asin4","asin5"]}'
     )
     user_prompt = json.dumps({
-        "question": question, "category_reasoning": reasoning, "rows": compact,
+        "question": question, "context_reasoning": reasoning, "rows": compact,
     }, ensure_ascii=False)
-
     return await ask_groq_json(system_prompt, user_prompt)
 
 

@@ -42,6 +42,7 @@ app.include_router(internal.router)
 app.include_router(trending.router)
 
 
+
 @app.get("/health", tags=["system"])
 def health():
     db_status = health_check()
