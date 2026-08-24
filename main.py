@@ -13,7 +13,6 @@ from config.settings import settings
 from config.database import health_check
 from routes import auth, product_finder, billing, competitor, margin, goldmine, keywords, internal, trending
 from logs.logger import get_logger
-from workers.scheduler import start_scheduler, stop_scheduler
 
 logger = get_logger(__name__)
 
@@ -59,12 +58,3 @@ def on_startup():
 def on_shutdown():
     logger.info("Stoma API shutting down")
 
-@app.on_event("startup")
-def on_startup():
-    logger.info(f"Stoma API v{settings.APP_VERSION} starting — env: {settings.ENVIRONMENT}")
-    start_scheduler()
-
-@app.on_event("shutdown")
-def on_shutdown():
-    logger.info("Stoma API shutting down")
-    stop_scheduler()
