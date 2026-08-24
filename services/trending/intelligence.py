@@ -42,9 +42,24 @@ ALL_CATEGORY_SLUGS = [c for c in AMAZON_REFERRAL_FEES.keys() if c != "default"]
 # Real Amazon.in bestseller category URLs — verified manually, not guessed.
 # Add more here as you confirm them via amazon.in/gp/bestsellers/ in-browser.
 AMAZON_IN_BESTSELLER_URLS: dict[str, str] = {
-    # fill in as you confirm real URLs — e.g.:
-    # "home_kitchen": "https://www.amazon.in/gp/bestsellers/kitchen",
-    # "beauty": "https://www.amazon.in/gp/bestsellers/beauty",
+    "baby_products":         "https://www.amazon.in/gp/bestsellers/baby",
+    "bags_luggage":          "https://www.amazon.in/gp/bestsellers/luggage",
+    "beauty":                "https://www.amazon.in/gp/bestsellers/beauty",
+    "books":                 "https://www.amazon.in/gp/bestsellers/books",
+    "automotive":            "https://www.amazon.in/gp/bestsellers/automotive",
+    "clothing":              "https://www.amazon.in/gp/bestsellers/apparel",
+    "computers":             "https://www.amazon.in/gp/bestsellers/computers",
+    "audio_video":           "https://www.amazon.in/gp/bestsellers/electronics",
+    "tools_hardware":        "https://www.amazon.in/gp/bestsellers/garden",
+    "health_personal_care":  "https://www.amazon.in/gp/bestsellers/hpc",
+    "home_kitchen":          "https://www.amazon.in/gp/bestsellers/kitchen",
+    "furniture":             "https://www.amazon.in/gp/bestsellers/home-improvement",
+    "sports_fitness":        "https://www.amazon.in/gp/bestsellers/sports",
+
+    # Not in AMAZON_REFERRAL_FEES yet — new slugs, added here for trending only
+    "launchpad":             "https://www.amazon.in/gp/bestsellers/boost",
+    "renewed":               "https://www.amazon.in/gp/bestsellers/amazon-renewed",
+    "industrial_scientific": "https://www.amazon.in/gp/bestsellers/industrial",
 }
 
 
