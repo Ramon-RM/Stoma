@@ -251,6 +251,7 @@ async def scrape_flipkart_reviews(product_url: str) -> Optional[str]:
 
 BESTSELLER_DISCOVER_URL = "https://api.brightdata.com/datasets/v3/scrape"
 BESTSELLER_SCRAPER_DATASET_ID = "gd_l7q7dkf244hwjntr0"
+BESTSELLER_SCRAPE_TIMEOUT_SEC = 90
 
 
 async def scrape_bestseller_dataset(category_url: str, limit: int = 60) -> Optional[list[dict]]:
@@ -279,7 +280,9 @@ async def scrape_bestseller_dataset(category_url: str, limit: int = 60) -> Optio
     }
 
     try:
-        async with httpx.AsyncClient(timeout=SCRAPER_TIMEOUT_SEC) as client:
+        BESTSELLER_SCRAPE_TIMEOUT_SEC = 90  # real-time discover scrapes are slower than direct page fetches
+
+        async with httpx.AsyncClient(timeout=BESTSELLER_SCRAPE_TIMEOUT_SEC) as client:
             res = await client.post(BESTSELLER_DISCOVER_URL, headers=headers, params=params, json=body)
             logger.info(f"Bestseller discover response: status={res.status_code} body={res.text[:500]}")
             if res.status_code != 200:
@@ -289,7 +292,7 @@ async def scrape_bestseller_dataset(category_url: str, limit: int = 60) -> Optio
             rows = data if isinstance(data, list) else data.get("results", [])
             return rows[:limit]
     except httpx.TimeoutException:
-        logger.error(f"Bestseller discover TIMED OUT for '{category_url}' after {SCRAPER_TIMEOUT_SEC}s")
+        logger.error(f"Bestseller discover TIMED OUT for '{category_url}' after {BESTSELLER_SCRAPE_TIMEOUT_SEC}s")
         return None
     except Exception as e:
         logger.error(f"scrape_bestseller_dataset failed for '{category_url}': {type(e).__name__}: {str(e)}")
