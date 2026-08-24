@@ -252,7 +252,7 @@ async def scrape_flipkart_reviews(product_url: str) -> Optional[str]:
 BESTSELLER_DISCOVER_URL = "https://api.brightdata.com/datasets/v3/scrape"
 BESTSELLER_SNAPSHOT_URL = "https://api.brightdata.com/datasets/v3/snapshot"
 BESTSELLER_SCRAPER_DATASET_ID = "gd_l7q7dkf244hwjntr0"
-BESTSELLER_SCRAPE_TIMEOUT_SEC = 30   # for the initial trigger call only
+BESTSELLER_SCRAPE_TIMEOUT_SEC = 60   # was 30 — trigger call alone can be slow sometimes
 BESTSELLER_POLL_MAX_ATTEMPTS = 18    # 18 x 10s = 3 min max wait
 BESTSELLER_POLL_INTERVAL_SEC = 10
 
