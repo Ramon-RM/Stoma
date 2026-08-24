@@ -160,21 +160,35 @@ async def _plan_query(question: str, category_filter: Optional[str]) -> Optional
 # ── Step 2/3: cache-first, scrape-live-if-needed ─────────────────────────────
 
 async def _get_or_scrape_category(category: str) -> list[dict]:
-    cached = _read_today_cache(category)
-    if cached:
-        logger.info(f"Trending: cache hit for '{category}' ({len(cached)} rows)")
-        return cached
+    """
+    Reads from cache only — never scrapes live during a user's question.
+    Live scraping happens exclusively via the daily worker (bestseller_refresh.py).
+    Falls back to the most recent available snapshot if today's hasn't run yet.
+    """
+    rows = _read_today_cache(category)
+    if rows:
+        logger.info(f"Trending: cache hit for '{category}' ({len(rows)} rows)")
+        return rows
 
-    bestseller_url = AMAZON_IN_BESTSELLER_URLS.get(category)
-    if not bestseller_url:
+    logger.info(f"No snapshot for '{category}' today — falling back to most recent available")
+    return _read_latest_cache(category)
+
+
+def _read_latest_cache(category: str) -> list[dict]:
+    try:
+        db = get_anon_client()
+        res = (
+            db.table("bestseller_snapshots")
+            .select("*")
+            .eq("category", category)
+            .order("snapshot_date", desc=True)
+            .limit(SCRAPE_LIMIT_PER_CATEGORY)
+            .execute()
+        )
+        return res.data or []
+    except Exception as e:
+        logger.warning(f"Latest cache read failed for {category}: {e}")
         return []
-
-    logger.info(f"Trending: live scraping '{category}' — pay-per-record")
-    raw = await scrape_bestseller_dataset(bestseller_url, limit=SCRAPE_LIMIT_PER_CATEGORY)
-    if not raw:
-        return []
-
-    return _normalise_and_cache(category, raw)
 
 
 def _read_today_cache(category: str) -> list[dict]:
