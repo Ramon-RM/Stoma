@@ -250,16 +250,20 @@ async def scrape_flipkart_reviews(product_url: str) -> Optional[str]:
 # because this specific scraper returns structured JSON in one synchronous call.
 
 BESTSELLER_DISCOVER_URL = "https://api.brightdata.com/datasets/v3/scrape"
+BESTSELLER_SNAPSHOT_URL = "https://api.brightdata.com/datasets/v3/snapshot"
 BESTSELLER_SCRAPER_DATASET_ID = "gd_l7q7dkf244hwjntr0"
-BESTSELLER_SCRAPE_TIMEOUT_SEC = 90
+BESTSELLER_SCRAPE_TIMEOUT_SEC = 30   # for the initial trigger call only
+BESTSELLER_POLL_MAX_ATTEMPTS = 18    # 18 x 10s = 3 min max wait
+BESTSELLER_POLL_INTERVAL_SEC = 10
 
 
 async def scrape_bestseller_dataset(category_url: str, limit: int = 60) -> Optional[list[dict]]:
     """
-    Live, synchronous pull from Bright Data's "Discover by best sellers url" scraper.
-    Pay-per-record ($1.50/1k). Takes a real Amazon.in bestseller category page URL
-    and returns the current live best-seller list for that category, directly in
-    the response — no polling needed.
+    Live pull from Bright Data's "Discover by best sellers url" scraper.
+    This scraper is slow enough that Bright Data almost always returns 202
+    (still processing) instead of the full result immediately. We handle
+    both cases: 200 = data came back right away, 202 = poll the snapshot_id
+    until ready.
     """
     headers = {
         "Authorization": f"Bearer {settings.BRIGHTDATA_API_KEY}",
@@ -273,27 +277,66 @@ async def scrape_bestseller_dataset(category_url: str, limit: int = 60) -> Optio
         "discover_by": "best_sellers_url",
     }
     body = {
-        "input": [
-            {"category_url": category_url, "zipcode": ""}
-        ],
+        "input": [{"category_url": category_url, "zipcode": ""}],
         "limit_per_input": str(limit),
     }
 
     try:
-        BESTSELLER_SCRAPE_TIMEOUT_SEC = 90  # real-time discover scrapes are slower than direct page fetches
-
         async with httpx.AsyncClient(timeout=BESTSELLER_SCRAPE_TIMEOUT_SEC) as client:
             res = await client.post(BESTSELLER_DISCOVER_URL, headers=headers, params=params, json=body)
-            logger.info(f"Bestseller discover response: status={res.status_code} body={res.text[:500]}")
-            if res.status_code != 200:
-                logger.error(f"Bestseller discover failed {res.status_code}: {res.text[:500]}")
-                return None
-            data = res.json()
-            rows = data if isinstance(data, list) else data.get("results", [])
-            return rows[:limit]
+            logger.info(f"Bestseller discover initial response: status={res.status_code} body={res.text[:300]}")
+
+            if res.status_code == 200:
+                # Rare fast-path — data came back immediately
+                data = res.json()
+                rows = data if isinstance(data, list) else data.get("results", [])
+                return rows[:limit]
+
+            if res.status_code == 202:
+                snapshot_id = res.json().get("snapshot_id")
+                if not snapshot_id:
+                    logger.error("Bestseller discover returned 202 but no snapshot_id")
+                    return None
+                return await _poll_bestseller_snapshot(client, headers, snapshot_id, limit)
+
+            logger.error(f"Bestseller discover failed {res.status_code}: {res.text[:300]}")
+            return None
+
     except httpx.TimeoutException:
-        logger.error(f"Bestseller discover TIMED OUT for '{category_url}' after {BESTSELLER_SCRAPE_TIMEOUT_SEC}s")
+        logger.error(f"Bestseller discover trigger TIMED OUT for '{category_url}'")
         return None
     except Exception as e:
         logger.error(f"scrape_bestseller_dataset failed for '{category_url}': {type(e).__name__}: {str(e)}")
         return None
+
+
+async def _poll_bestseller_snapshot(client: httpx.AsyncClient, headers: dict, snapshot_id: str, limit: int) -> Optional[list[dict]]:
+    """Polls a snapshot until it's ready, up to BESTSELLER_POLL_MAX_ATTEMPTS times."""
+    for attempt in range(1, BESTSELLER_POLL_MAX_ATTEMPTS + 1):
+        await asyncio.sleep(BESTSELLER_POLL_INTERVAL_SEC)
+        try:
+            res = await client.get(f"{BESTSELLER_SNAPSHOT_URL}/{snapshot_id}", headers=headers, params={"format": "json"})
+            logger.info(f"Snapshot poll {attempt}/{BESTSELLER_POLL_MAX_ATTEMPTS}: status={res.status_code}")
+
+            if res.status_code == 200:
+                data = res.json()
+                if isinstance(data, list):
+                    logger.info(f"Snapshot {snapshot_id} ready — {len(data)} rows")
+                    return data[:limit]
+                # Sometimes still-processing comes back as 200 with a status message
+                if isinstance(data, dict) and data.get("status") in ("running", "building"):
+                    continue
+                return None
+
+            if res.status_code == 202:
+                continue  # still processing, keep polling
+
+            logger.error(f"Snapshot poll failed {res.status_code}: {res.text[:200]}")
+            return None
+
+        except Exception as e:
+            logger.warning(f"Snapshot poll attempt {attempt} error: {e}")
+            continue
+
+    logger.error(f"Snapshot {snapshot_id} never became ready after {BESTSELLER_POLL_MAX_ATTEMPTS} attempts")
+    return None
