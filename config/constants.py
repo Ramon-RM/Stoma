@@ -92,6 +92,7 @@ class CreditCost(int, Enum):
     AI_LISTING_OPTIMIZE  = 50  # AI rewrite — title + bullets + brand story + FAQs
     AI_PRODUCT_BRIEF     = 20  # full launch plan from one keyword
     SUPPLIER_SEARCH      = 6   # IndiaMart + Alibaba combined search
+    COMPETITOR_INTEL_BRIEFING = 15
 
     # Daily background worker (auto-deducted per tracked ASIN per day)
     DAILY_TRACK_PER_ASIN = 1
@@ -348,3 +349,11 @@ TRENDING_INTEL_MIN_PLAN = Plan.SCALE   # feature gate — only this plan can cal
 TRENDING_INTEL_RESULTS_PER_QUERY = 5
 TRENDING_INTEL_LOOKBACK_DAYS = 45      # how far back we look for rank-movement signal
 LISTING_OPTIMIZER_ALLOWED_PLANS: list[Plan] = [Plan.PRO, Plan.SCALE]
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 10. COMPETITOR INTELLIGENCE (Pro + Scale)
+# ══════════════════════════════════════════════════════════════════════════════
+ 
+COMPETITOR_INTEL_ALLOWED_PLANS = [Plan.PRO, Plan.SCALE]   # feature gate — Pro + Scale only
+ 

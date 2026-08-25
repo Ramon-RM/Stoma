@@ -23,6 +23,10 @@ from config.constants import CreditCost, Platform
 from models.competitor import CompetitorAddRequest, WatchlistResponse, CompetitorDetailResponse
 from logs.logger import get_logger
 
+from services.competitor.intelligence import compute_quick_stats, generate_attack_briefing
+from config.constants import COMPETITOR_INTEL_ALLOWED_PLANS
+from models.competitor import CompetitorQuickStats, CompetitorBriefingResponse
+
 logger = get_logger(__name__)
 router = APIRouter(prefix="/competitor", tags=["competitor-tracker"])
 
@@ -145,3 +149,76 @@ def read_alerts(
 ):
     """Marks all unread alerts for this ASIN as read."""
     mark_alerts_read(current_user["id"], asin.upper())
+
+    
+_INTEL_ALLOWED_PLAN_VALUES = [p.value for p in COMPETITOR_INTEL_ALLOWED_PLANS]
+ 
+ 
+def _require_pro_or_scale(current_user: dict) -> None:
+    """Hard server-side gate — the frontend lock is UX only, this is the real check."""
+    if current_user.get("plan") not in _INTEL_ALLOWED_PLAN_VALUES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": "plan_upgrade_required",
+                "message": "Competitor Intelligence is available on the Pro and Scale plans only.",
+                "current_plan": current_user.get("plan", "starter"),
+                "required_plan": "pro",
+            },
+        )
+ 
+ 
+@router.get("/{asin}/intelligence-preview", response_model=CompetitorQuickStats)
+def intelligence_preview(
+    asin: str,
+    platform: Platform = Query(default=Platform.AMAZON),
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Free, instant stats computed from snapshot history already on file —
+    no scrape, no AI call, no credit cost. Pro + Scale only.
+    """
+    _require_pro_or_scale(current_user)
+    stats = compute_quick_stats(asin.upper().strip(), platform)
+    if not stats:
+        raise HTTPException(
+            status_code=404,
+            detail="Not enough snapshot history yet — check back after the next daily refresh.",
+        )
+    return stats
+ 
+ 
+@router.post("/{asin}/intelligence-briefing", response_model=CompetitorBriefingResponse)
+async def intelligence_briefing(
+    asin: str,
+    platform: Platform = Query(default=Platform.AMAZON),
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Full AI attack briefing for one tracked competitor: strategic verdict,
+    a specific pricing move, and 3 concrete actions. Costs 15 credits.
+    Pro + Scale only.
+    """
+    _require_pro_or_scale(current_user)
+    user_id = current_user["id"]
+    asin = asin.upper().strip()
+ 
+    check_credits(user_id, CreditCost.COMPETITOR_INTEL_BRIEFING)
+ 
+    try:
+        result = await generate_attack_briefing(user_id, asin, platform)
+    except Exception as e:
+        logger.error(f"Competitor briefing failed for {asin}: {e}")
+        raise HTTPException(status_code=500, detail="Briefing generation failed. Please try again.")
+ 
+    if not result:
+        raise HTTPException(status_code=404, detail=f"Not enough data on {asin} yet to generate a briefing.")
+ 
+    deduct_credits(
+        user_id=user_id,
+        cost=CreditCost.COMPETITOR_INTEL_BRIEFING,
+        action="competitor_intel_briefing",
+        description=f"Attack briefing: {asin}",
+    )
+    return result
+ 

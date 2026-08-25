@@ -180,3 +180,36 @@ class WatchlistResponse(BaseModel):
     slots_used: int
     slots_limit: int                 # from user's plan
     credits_used: int = 0            # 0 for watchlist reads
+
+
+# ── Competitor Intelligence (Pro + Scale) ───────────────────────────────────
+
+class CompetitorQuickStats(BaseModel):
+    """Free, instant stats computed from snapshot history already on file."""
+    asin: str
+    estimated_monthly_sales: Optional[int] = None
+    estimated_monthly_revenue: Optional[float] = None
+    review_velocity: int                       # reviews gained over the tracked window
+    price_volatility_pct: float                 # % swing between low and high over the window
+    bsr_trend_pct: Optional[float] = None        # positive = improving, negative = declining
+    vulnerability_score: int                    # 0-100, higher = more beatable right now
+    window_days: int                             # how many days of snapshot history this covers
+
+
+class AttackAction(BaseModel):
+    title: str
+    detail: str
+
+
+class CompetitorBriefingResponse(BaseModel):
+    """Paid AI attack briefing — POST /competitor/{asin}/intelligence-briefing"""
+    asin: str
+    platform: Platform
+    title: str
+    verdict: str            # one-line strategic verdict
+    verdict_label: str      # "Attack Window Open" | "Stable Competitor" | "Hard to Dislodge"
+    reasoning: str
+    price_recommendation: str
+    actions: list[AttackAction]
+    stats: CompetitorQuickStats
+    credits_used: int

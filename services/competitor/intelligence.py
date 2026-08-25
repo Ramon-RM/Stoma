@@ -1,0 +1,268 @@
+"""
+services/competitor/intelligence.py
+--------------------------------------
+Competitor Intelligence — Pro + Scale plans only.
+
+Turns the snapshot history you're already collecting for every tracked
+ASIN (via services/competitor/tracker.py + the daily refresh worker) into
+two things:
+
+  1. compute_quick_stats()   — free, instant, pure math on data already on
+     file. No scrape, no AI call, no credits. Shown inline in the
+     Competitor Tracker's expanded row.
+
+  2. generate_attack_briefing() — paid, on-demand AI verdict (Groq) built
+     on top of the same stats + recent snapshot history. Shown on its own
+     page after the user clicks "Get Full Attack Plan".
+
+Reuses existing infra — no new scraper, no new AI provider:
+  - competitor_snapshots / product_cache tables (already populated)
+  - services/product/sales_estimator for monthly sales/revenue estimates
+  - services/trending/groq_client.ask_groq_json for the AI call
+"""
+
+from datetime import datetime, timezone, timedelta
+from typing import Optional
+from config.database import get_anon_client, get_service_client
+from config.constants import Platform
+from services.product.sales_estimator import estimate_monthly_sales, estimate_monthly_revenue
+from services.trending.groq_client import ask_groq_json
+from models.competitor import CompetitorQuickStats, CompetitorBriefingResponse, AttackAction
+from logs.logger import get_logger
+
+logger = get_logger(__name__)
+
+BRIEFING_CREDITS_COST = 15  # kept in sync with config.constants.CreditCost.COMPETITOR_INTEL_BRIEFING
+SNAPSHOT_WINDOW_DAYS = 30
+
+
+# ── Free quick stats (pure math, no AI) ─────────────────────────────────────
+
+def compute_quick_stats(asin: str, platform: Platform) -> Optional[CompetitorQuickStats]:
+    snaps = _get_snapshots(asin, platform)
+    if not snaps:
+        return None
+
+    oldest, newest = snaps[0], snaps[-1]
+
+    prices = [s["price"] for s in snaps if s.get("price")]
+    price_volatility_pct = 0.0
+    if prices and min(prices) > 0:
+        price_volatility_pct = round(((max(prices) - min(prices)) / min(prices)) * 100, 1)
+
+    review_velocity = max((newest.get("review_count") or 0) - (oldest.get("review_count") or 0), 0)
+
+    bsr_trend_pct = None
+    old_bsr, new_bsr = oldest.get("bsr"), newest.get("bsr")
+    if old_bsr and new_bsr and old_bsr > 0:
+        bsr_trend_pct = round(((old_bsr - new_bsr) / old_bsr) * 100, 1)  # positive = improving
+
+    stockout_ratio = sum(1 for s in snaps if not s.get("in_stock", True)) / len(snaps)
+
+    category = _get_category(asin, platform)
+    latest_bsr = newest.get("bsr")
+    latest_price = newest.get("price") or 0
+    est_sales = estimate_monthly_sales(latest_bsr, category) if latest_bsr else None
+    est_revenue = estimate_monthly_revenue(latest_bsr, latest_price, category) if latest_bsr else None
+
+    vulnerability_score = _score_vulnerability(
+        bsr_trend_pct=bsr_trend_pct,
+        stockout_ratio=stockout_ratio,
+        review_velocity=review_velocity,
+        snapshot_count=len(snaps),
+        price_volatility_pct=price_volatility_pct,
+    )
+
+    return CompetitorQuickStats(
+        asin=asin,
+        estimated_monthly_sales=est_sales,
+        estimated_monthly_revenue=est_revenue,
+        review_velocity=review_velocity,
+        price_volatility_pct=price_volatility_pct,
+        bsr_trend_pct=bsr_trend_pct,
+        vulnerability_score=vulnerability_score,
+        window_days=SNAPSHOT_WINDOW_DAYS,
+    )
+
+
+def _score_vulnerability(
+    bsr_trend_pct: Optional[float],
+    stockout_ratio: float,
+    review_velocity: int,
+    snapshot_count: int,
+    price_volatility_pct: float,
+) -> int:
+    """
+    0-100. Higher = more beatable right now. Deliberately a transparent
+    heuristic (not a black-box model) so the reasoning holds up to a
+    seller's own judgement of the numbers.
+    """
+    score = 40.0  # neutral baseline
+
+    # BSR getting worse (rank number rising) = losing sales momentum = vulnerable
+    if bsr_trend_pct is not None:
+        score += max(-25, min(25, -bsr_trend_pct * 0.6))
+
+    # Frequent stockouts = leaving demand on the table
+    score += stockout_ratio * 25
+
+    # Very low review growth over the tracked window = demand stalling
+    if snapshot_count >= 3 and review_velocity <= 2:
+        score += 10
+
+    # High price volatility = an unstable pricing strategy, easier to out-position
+    if price_volatility_pct >= 15:
+        score += 10
+
+    return int(max(0, min(100, round(score))))
+
+
+# ── Paid AI attack briefing ──────────────────────────────────────────────
+
+async def generate_attack_briefing(user_id: str, asin: str, platform: Platform) -> Optional[CompetitorBriefingResponse]:
+    stats = compute_quick_stats(asin, platform)
+    if not stats:
+        return None
+
+    snaps = _get_snapshots(asin, platform)
+    product = _get_product_summary(asin, platform)
+    if not product:
+        return None
+
+    ai_result = await _ask_ai_for_briefing(product, stats, snaps)
+    if not ai_result:
+        return None
+
+    try:
+        response = CompetitorBriefingResponse(
+            asin=asin,
+            platform=platform,
+            title=product.get("title", asin),
+            verdict=ai_result.get("verdict", ""),
+            verdict_label=ai_result.get("verdict_label", "Stable Competitor"),
+            reasoning=ai_result.get("reasoning", ""),
+            price_recommendation=ai_result.get("price_recommendation", ""),
+            actions=[AttackAction(**a) for a in (ai_result.get("actions") or [])[:3]],
+            stats=stats,
+            credits_used=BRIEFING_CREDITS_COST,
+        )
+    except Exception as e:
+        logger.error(f"Competitor briefing: response parsing failed for {asin}: {e}")
+        return None
+
+    _log_briefing(user_id, asin, platform, response)
+    return response
+
+
+async def _ask_ai_for_briefing(product: dict, stats: CompetitorQuickStats, snaps: list[dict]) -> Optional[dict]:
+    recent = snaps[-10:] if len(snaps) > 10 else snaps
+    history_text = "\n".join(
+        f"- {s['scraped_at'][:10]}: price ₹{s.get('price')}, BSR #{s.get('bsr')}, "
+        f"reviews {s.get('review_count')}, in_stock={s.get('in_stock')}"
+        for s in recent
+    ) or "(limited history — this ASIN was tracked recently)"
+
+    system_prompt = (
+        "You are Stoma's competitive intelligence analyst for Amazon.in sellers. "
+        "You're given a tracked competitor's real snapshot history and computed "
+        "metrics. Decide, in plain language, whether NOW is a good time to "
+        "compete against this specific competitor, and give exactly 3 concrete, "
+        "doable actions — never vague advice like 'improve your listing'. Ground "
+        "every claim in the numbers given; never invent data not present. Speak "
+        "like a sharp analyst giving a same-day briefing, not a generic blog post.\n\n"
+        'Respond ONLY as JSON, no markdown fences: '
+        '{"verdict": "one punchy sentence", '
+        '"verdict_label": "Attack Window Open" | "Stable Competitor" | "Hard to Dislodge", '
+        '"reasoning": "2-3 sentences citing the actual numbers given", '
+        '"price_recommendation": "one specific, numeric pricing suggestion in rupees", '
+        '"actions": [{"title": str, "detail": str}, ... exactly 3]}'
+    )
+
+    user_prompt = (
+        f"COMPETITOR: {product.get('title', '')[:200]}\n"
+        f"BRAND: {product.get('brand') or 'Unknown'}\n"
+        f"VULNERABILITY SCORE: {stats.vulnerability_score}/100 (higher = more beatable)\n"
+        f"BSR TREND: {stats.bsr_trend_pct}% "
+        f"({'improving' if (stats.bsr_trend_pct or 0) > 0 else 'declining' if stats.bsr_trend_pct is not None else 'unknown'})\n"
+        f"REVIEW VELOCITY: +{stats.review_velocity} reviews over {stats.window_days} days\n"
+        f"PRICE VOLATILITY: {stats.price_volatility_pct}%\n"
+        f"ESTIMATED MONTHLY SALES: {stats.estimated_monthly_sales or 'unknown'}\n"
+        f"ESTIMATED MONTHLY REVENUE: ₹{stats.estimated_monthly_revenue or 'unknown'}\n"
+        f"RECENT SNAPSHOT HISTORY:\n{history_text}\n\n"
+        "Give your verdict and action plan per the system instructions."
+    )
+
+    return await ask_groq_json(system_prompt, user_prompt, timeout=40)
+
+
+# ── Shared data helpers ──────────────────────────────────────────────────
+
+def _get_snapshots(asin: str, platform: Platform, days: int = SNAPSHOT_WINDOW_DAYS) -> list[dict]:
+    try:
+        db = get_anon_client()
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        res = (
+            db.table("competitor_snapshots")
+            .select("scraped_at, price, bsr, rating, review_count, seller_count, in_stock")
+            .eq("asin", asin)
+            .eq("platform", platform.value)
+            .gte("scraped_at", cutoff)
+            .order("scraped_at", desc=False)
+            .execute()
+        )
+        return res.data or []
+    except Exception as e:
+        logger.warning(f"Competitor intelligence: snapshot fetch failed for {asin}: {e}")
+        return []
+
+
+def _get_category(asin: str, platform: Platform) -> str:
+    try:
+        db = get_anon_client()
+        res = (
+            db.table("product_cache")
+            .select("bsr_category, category")
+            .eq("asin", asin)
+            .eq("platform", platform.value)
+            .limit(1)
+            .execute()
+        )
+        if res.data:
+            row = res.data[0]
+            return row.get("bsr_category") or row.get("category") or "default"
+    except Exception:
+        pass
+    return "default"
+
+
+def _get_product_summary(asin: str, platform: Platform) -> Optional[dict]:
+    try:
+        db = get_anon_client()
+        res = (
+            db.table("product_cache")
+            .select("title, brand, price, bsr_category, category")
+            .eq("asin", asin)
+            .eq("platform", platform.value)
+            .limit(1)
+            .execute()
+        )
+        return res.data[0] if res.data else {"title": asin}
+    except Exception:
+        return {"title": asin}
+
+
+# ── History log (service-role write, own table, RLS-protected reads) ──────
+
+def _log_briefing(user_id: str, asin: str, platform: Platform, response: CompetitorBriefingResponse) -> None:
+    try:
+        db = get_service_client()
+        db.table("competitor_intel_briefings").insert({
+            "user_id":       user_id,
+            "asin":          asin,
+            "platform":      platform.value,
+            "verdict_label": response.verdict_label,
+            "result":        response.model_dump(mode="json"),
+            "credits_used":  BRIEFING_CREDITS_COST,
+        }).execute()
+    except Exception as e:
+        logger.warning(f"Competitor briefing log write failed (non-fatal): {e}")
