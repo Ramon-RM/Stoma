@@ -36,15 +36,15 @@ class Plan(str, Enum):
 # Monthly price in INR (what Razorpay charges)
 PLAN_PRICE_INR: dict[Plan, int] = {
     Plan.STARTER: 499,
-    Plan.GROWTH:  499,
-    Plan.PRO:     999,
+    Plan.GROWTH:  1,
+    Plan.PRO:     1,
     Plan.SCALE:   1999,
 }
 
 # Credits issued at the start of each billing month
 PLAN_MONTHLY_CREDITS: dict[Plan, int] = {
     Plan.STARTER: 225,
-    Plan.GROWTH:  225,
+    Plan.GROWTH:  275,
     Plan.PRO:     600,
     Plan.SCALE:   1500,   # effectively unlimited
 }
