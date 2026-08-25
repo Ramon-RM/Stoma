@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from config.settings import settings
 from config.database import health_check
-from routes import auth, product_finder, billing, competitor, margin, goldmine, keywords, internal, trending
+from routes import auth, product_finder, billing, competitor, margin, goldmine, keywords, internal, trending, listing_optimizer
 from logs.logger import get_logger
 
 logger = get_logger(__name__)
@@ -40,7 +40,7 @@ app.include_router(goldmine.router)
 app.include_router(keywords.router)
 app.include_router(internal.router)
 app.include_router(trending.router)
-
+app.include_router(listing_optimizer.router)
 
 
 @app.get("/health", tags=["system"])

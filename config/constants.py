@@ -89,7 +89,7 @@ class CreditCost(int, Enum):
     SALES_ESTIMATE       = 5   # monthly revenue estimate from BSR
 
     # Phase 3
-    AI_LISTING_OPTIMIZE  = 10  # Claude API call to rewrite listing
+    AI_LISTING_OPTIMIZE  = 50  # AI rewrite — title + bullets + brand story + FAQs
     AI_PRODUCT_BRIEF     = 20  # full launch plan from one keyword
     SUPPLIER_SEARCH      = 6   # IndiaMart + Alibaba combined search
 
@@ -347,3 +347,4 @@ COMPETITION_MED_MAX_REVIEWS:  int = 500
 TRENDING_INTEL_MIN_PLAN = Plan.SCALE   # feature gate — only this plan can call it
 TRENDING_INTEL_RESULTS_PER_QUERY = 5
 TRENDING_INTEL_LOOKBACK_DAYS = 45      # how far back we look for rank-movement signal
+LISTING_OPTIMIZER_ALLOWED_PLANS: list[Plan] = [Plan.PRO, Plan.SCALE]
