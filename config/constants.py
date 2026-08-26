@@ -86,6 +86,7 @@ class CreditCost(int, Enum):
 
     # Phase 2
     KEYWORD_SUGGEST      = 4   # keyword suggestions for a seed term
+    KEYWORD_EXPAND       = 40   # up to 100 keywords for the same seed/ASIN — Pro + Scale only
     SALES_ESTIMATE       = 5   # monthly revenue estimate from BSR
 
     # Phase 3
@@ -349,6 +350,7 @@ TRENDING_INTEL_MIN_PLAN = Plan.SCALE   # feature gate — only this plan can cal
 TRENDING_INTEL_RESULTS_PER_QUERY = 5
 TRENDING_INTEL_LOOKBACK_DAYS = 45      # how far back we look for rank-movement signal
 LISTING_OPTIMIZER_ALLOWED_PLANS: list[Plan] = [Plan.PRO, Plan.SCALE]
+KEYWORD_EXPAND_ALLOWED_PLANS = [Plan.PRO, Plan.SCALE] 
 
 
 # ══════════════════════════════════════════════════════════════════════════════

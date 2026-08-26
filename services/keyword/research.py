@@ -306,3 +306,146 @@ def get_search_history(user_id: str) -> list[dict]:
         return res.data or []
     except Exception:
         return []
+
+    """
+ADD-ONLY snippet for services/keyword/research.py
+------------------------------------------------------
+Append everything below to the BOTTOM of your existing
+backend/services/keyword/research.py. Every function here is top-level
+(not nested in a class), so it's safe to just paste at the end of the
+file — no risk of accidentally landing inside an existing function body.
+
+Everything it calls (is_asin, _get_suggestions, _build_metrics,
+_sort_keywords, _write_history, scrape_amazon_product, parse_product_page,
+_STOPWORDS, re, Optional, KeywordSearchResponse) already exists / is
+already imported at the top of your research.py — nothing new to import.
+"""
+
+KEYWORD_EXPAND_LIMIT = 100
+
+
+async def research_keywords_expanded(seed_keyword: str, platform: Platform, user_id: str) -> KeywordSearchResponse:
+    """
+    Same seed/ASIN as research_keywords(), but pulls up to 100 keywords
+    instead of ~15-20. Pro + Scale only — gated in the route, not here.
+    """
+    raw = seed_keyword.strip()
+    if is_asin(raw):
+        return await _research_from_asin_expanded(raw.upper(), platform, user_id)
+    return await _research_from_seed_expanded(raw, platform, user_id)
+
+
+async def _research_from_seed_expanded(seed_keyword: str, platform: Platform, user_id: str) -> KeywordSearchResponse:
+    seed = seed_keyword.lower()
+
+    # First-hop suggestions (same as the base search)
+    suggestions = await _get_suggestions(seed, platform)
+    if seed not in suggestions:
+        suggestions = [seed] + suggestions
+
+    # Second-hop: feed the strongest first-hop suggestions back through
+    # autosuggest to widen the pool toward 100 — this is what the base
+    # search doesn't do, since it stops at ~15.
+    seen = set(suggestions)
+    second_hop: list[str] = []
+    for kw in suggestions[:6]:
+        if len(seen) + len(second_hop) >= KEYWORD_EXPAND_LIMIT:
+            break
+        try:
+            more = await _get_suggestions(kw, platform)
+        except Exception:
+            more = []
+        for m in more:
+            if m not in seen:
+                seen.add(m)
+                second_hop.append(m)
+
+    pool = (suggestions + second_hop)[:KEYWORD_EXPAND_LIMIT]
+
+    keywords = [_build_metrics(kw, platform) for kw in pool]
+    keywords = _sort_keywords(keywords)
+
+    _write_history(user_id, seed, platform, len(keywords))
+
+    return KeywordSearchResponse(
+        seed_keyword=seed_keyword,
+        source="seed",
+        platform=platform,
+        product_title=None,
+        keywords=keywords,
+        credits_used=40,
+    )
+
+
+async def _research_from_asin_expanded(asin: str, platform: Platform, user_id: str) -> KeywordSearchResponse:
+    if platform != Platform.AMAZON:
+        return KeywordSearchResponse(
+            seed_keyword=asin, source="asin", platform=platform,
+            product_title=None, keywords=[], credits_used=40,
+        )
+
+    try:
+        html = await scrape_amazon_product(asin)
+    except Exception as e:
+        logger.warning(f"Expanded ASIN scrape failed for '{asin}': {e}")
+        html = None
+
+    if not html:
+        return KeywordSearchResponse(
+            seed_keyword=asin, source="asin", platform=platform,
+            product_title=None, keywords=[], credits_used=40,
+        )
+
+    product = parse_product_page(html, asin)
+    if not product or not product.get("title"):
+        return KeywordSearchResponse(
+            seed_keyword=asin, source="asin", platform=platform,
+            product_title=None, keywords=[], credits_used=40,
+        )
+
+    title = product.get("title", "")
+    bullets = product.get("bullet_points", []) or []
+    brand = product.get("brand")
+
+    # Wider n-gram range (2,3,4 words instead of 2,3) and no 20-item cap
+    candidate_phrases = _extract_keyword_phrases_expanded(title, bullets, brand)
+
+    keywords = [_build_metrics(kw, platform) for kw in candidate_phrases[:KEYWORD_EXPAND_LIMIT]]
+    keywords = _sort_keywords(keywords)
+
+    _write_history(user_id, asin, platform, len(keywords))
+
+    return KeywordSearchResponse(
+        seed_keyword=asin,
+        source="asin",
+        platform=platform,
+        product_title=title,
+        keywords=keywords,
+        credits_used=40,
+    )
+
+
+def _extract_keyword_phrases_expanded(title: str, bullets: list[str], brand: Optional[str] = None) -> list[str]:
+    """Same idea as _extract_keyword_phrases but also includes 4-word phrases and no cap."""
+    sources = [title] + bullets
+    phrases: list[str] = []
+    seen = set()
+    brand_lower = brand.lower() if brand else None
+
+    for line in sources:
+        if not line:
+            continue
+        words = re.findall(r"[a-zA-Z]+", line.lower())
+        words = [w for w in words if w not in _STOPWORDS and len(w) > 2]
+        if brand_lower:
+            words = [w for w in words if w != brand_lower]
+
+        for n in (2, 3, 4):
+            for i in range(len(words) - n + 1):
+                phrase = " ".join(words[i:i + n])
+                if phrase not in seen:
+                    seen.add(phrase)
+                    phrases.append(phrase)
+
+    return phrases
+

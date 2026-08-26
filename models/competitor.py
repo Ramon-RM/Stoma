@@ -211,5 +211,6 @@ class CompetitorBriefingResponse(BaseModel):
     reasoning: str
     price_recommendation: str
     actions: list[AttackAction]
+    weaknesses: list[AttackAction] = []   # ← ADD THIS LINE — 3-5 competitor listing weaknesses
     stats: CompetitorQuickStats
     credits_used: int

@@ -12,8 +12,11 @@ two things:
      Competitor Tracker's expanded row.
 
   2. generate_attack_briefing() — paid, on-demand AI verdict (Groq) built
-     on top of the same stats + recent snapshot history. Shown on its own
-     page after the user clicks "Get Full Attack Plan".
+     on top of the same stats + recent snapshot history + the
+     competitor's actual listing content (title/bullets/rating/
+     fulfillment already sitting in product_cache from your scraper) —
+     so the AI can name 3-5 concrete weaknesses in their listing, not
+     just read numeric trends.
 
 Reuses existing infra — no new scraper, no new AI provider:
   - competitor_snapshots / product_cache tables (already populated)
@@ -99,18 +102,14 @@ def _score_vulnerability(
     """
     score = 40.0  # neutral baseline
 
-    # BSR getting worse (rank number rising) = losing sales momentum = vulnerable
     if bsr_trend_pct is not None:
         score += max(-25, min(25, -bsr_trend_pct * 0.6))
 
-    # Frequent stockouts = leaving demand on the table
     score += stockout_ratio * 25
 
-    # Very low review growth over the tracked window = demand stalling
     if snapshot_count >= 3 and review_velocity <= 2:
         score += 10
 
-    # High price volatility = an unstable pricing strategy, easier to out-position
     if price_volatility_pct >= 15:
         score += 10
 
@@ -143,6 +142,7 @@ async def generate_attack_briefing(user_id: str, asin: str, platform: Platform) 
             reasoning=ai_result.get("reasoning", ""),
             price_recommendation=ai_result.get("price_recommendation", ""),
             actions=[AttackAction(**a) for a in (ai_result.get("actions") or [])[:3]],
+            weaknesses=[AttackAction(**w) for w in (ai_result.get("weaknesses") or [])[:5]],
             stats=stats,
             credits_used=BRIEFING_CREDITS_COST,
         )
@@ -162,25 +162,44 @@ async def _ask_ai_for_briefing(product: dict, stats: CompetitorQuickStats, snaps
         for s in recent
     ) or "(limited history — this ASIN was tracked recently)"
 
+    bullets = product.get("bullet_points") or []
+    bullets_text = "\n".join(f"- {b}" for b in bullets[:8]) or "(no bullet points on file)"
+
     system_prompt = (
         "You are Stoma's competitive intelligence analyst for Amazon.in sellers. "
-        "You're given a tracked competitor's real snapshot history and computed "
-        "metrics. Decide, in plain language, whether NOW is a good time to "
-        "compete against this specific competitor, and give exactly 3 concrete, "
-        "doable actions — never vague advice like 'improve your listing'. Ground "
-        "every claim in the numbers given; never invent data not present. Speak "
-        "like a sharp analyst giving a same-day briefing, not a generic blog post.\n\n"
+        "You're given a tracked competitor's real snapshot history, computed "
+        "trend metrics, AND their actual current listing content (title, bullet "
+        "points, rating, fulfillment). Do two things:\n\n"
+        "1) Decide whether NOW is a good time to compete against this specific "
+        "competitor, and give exactly 3 concrete, doable actions — never vague "
+        "advice like 'improve your listing'.\n\n"
+        "2) Separately, read their ACTUAL listing content and name exactly 3 to "
+        "5 concrete weaknesses — specific things they are doing wrong or "
+        "leaving on the table right now (e.g. bullets that list features "
+        "without benefits, no mention of warranty/authenticity, thin bullet "
+        "count, no Prime/FBA badge, rating/review count mismatch for their BSR, "
+        "vague or generic title). Every weakness must be traceable to the "
+        "actual content given — never invent claims about the product you "
+        "weren't given, and never repeat the same weakness twice with "
+        "different wording.\n\n"
+        "Ground every claim in the numbers and content given. Speak like a "
+        "sharp analyst giving a same-day briefing, not a generic blog post.\n\n"
         'Respond ONLY as JSON, no markdown fences: '
         '{"verdict": "one punchy sentence", '
         '"verdict_label": "Attack Window Open" | "Stable Competitor" | "Hard to Dislodge", '
         '"reasoning": "2-3 sentences citing the actual numbers given", '
         '"price_recommendation": "one specific, numeric pricing suggestion in rupees", '
-        '"actions": [{"title": str, "detail": str}, ... exactly 3]}'
+        '"actions": [{"title": str, "detail": str}, ... exactly 3], '
+        '"weaknesses": [{"title": str, "detail": str}, ... 3 to 5]}'
     )
 
     user_prompt = (
         f"COMPETITOR: {product.get('title', '')[:200]}\n"
         f"BRAND: {product.get('brand') or 'Unknown'}\n"
+        f"RATING: {product.get('rating') or 'unknown'} ({product.get('review_count') or 0} reviews)\n"
+        f"FULFILLMENT: {'FBA / Prime-eligible' if product.get('fulfilled_by_platform') else 'Merchant-fulfilled'}\n"
+        f"HAS A+ CONTENT: {'Yes' if product.get('has_a_plus') else 'No'}\n"
+        f"CURRENT BULLET POINTS:\n{bullets_text}\n\n"
         f"VULNERABILITY SCORE: {stats.vulnerability_score}/100 (higher = more beatable)\n"
         f"BSR TREND: {stats.bsr_trend_pct}% "
         f"({'improving' if (stats.bsr_trend_pct or 0) > 0 else 'declining' if stats.bsr_trend_pct is not None else 'unknown'})\n"
@@ -189,7 +208,7 @@ async def _ask_ai_for_briefing(product: dict, stats: CompetitorQuickStats, snaps
         f"ESTIMATED MONTHLY SALES: {stats.estimated_monthly_sales or 'unknown'}\n"
         f"ESTIMATED MONTHLY REVENUE: ₹{stats.estimated_monthly_revenue or 'unknown'}\n"
         f"RECENT SNAPSHOT HISTORY:\n{history_text}\n\n"
-        "Give your verdict and action plan per the system instructions."
+        "Give your verdict, action plan, and weaknesses per the system instructions."
     )
 
     return await ask_groq_json(system_prompt, user_prompt, timeout=40)
@@ -236,11 +255,20 @@ def _get_category(asin: str, platform: Platform) -> str:
 
 
 def _get_product_summary(asin: str, platform: Platform) -> Optional[dict]:
+    """
+    Pulls the competitor's actual listing content — not just price/category —
+    so the AI can diagnose real weaknesses instead of only reading trend
+    numbers. All fields already exist in product_cache from your scraper;
+    no new scrape needed.
+    """
     try:
         db = get_anon_client()
         res = (
             db.table("product_cache")
-            .select("title, brand, price, bsr_category, category")
+            .select(
+                "title, brand, price, bsr_category, category, bullet_points, "
+                "rating, review_count, has_a_plus, fulfilled_by_platform, in_stock"
+            )
             .eq("asin", asin)
             .eq("platform", platform.value)
             .limit(1)
