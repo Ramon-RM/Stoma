@@ -113,7 +113,7 @@ class ProductDetail(BaseModel):
     variants: list[VariantData] = []
     best_seller_colors: list[BestSellerColor] = []
     sellers: list[SellerInfo] = []
-    seller_count: int = 0
+    seller_count: Optional[int] = None
     fulfilled_by_platform: bool = False
     bullet_points: list[str] = []
     description: Optional[str] = None

@@ -352,7 +352,7 @@ def _dict_to_product_detail(p):
         variants=p.get("variants", []),
         best_seller_colors=p.get("best_seller_colors", []),
         sellers=p.get("sellers", []),
-        seller_count=p.get("seller_count", 0),
+        seller_count=p.get("seller_count"),
         fulfilled_by_platform=p.get("fulfilled_by_platform", False),
         bullet_points=p.get("bullet_points", []),
         has_a_plus_content=p.get("has_a_plus", False),
