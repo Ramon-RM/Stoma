@@ -324,7 +324,16 @@ def _extract_best_seller_colors(variants):
 
 
 def _parse_sellers(soup):
+    """
+    Returns (sellers list, seller_count).
+    seller_count is None when we genuinely can't detect it — never
+    silently defaulted to 1, since that was actively misleading the
+    Opportunity Score's competition calculation toward "low competition"
+    for every product regardless of how crowded the listing actually is.
+    """
     sellers = []
+    seller_count = None
+ 
     sold_by = soup.find("span", string=re.compile(r"Sold by", re.I))
     if sold_by:
         seller_link = sold_by.find_next("a")
@@ -334,8 +343,32 @@ def _parse_sellers(soup):
                 "price": 0,
                 "fulfilled_by": "seller",
             })
-    return sellers, len(sellers)
-
+ 
+    # Amazon's own offer-count element near the buybox (varies by listing,
+    # so we try a few known id/href patterns before falling back to text).
+    offer_count_tag = soup.find(id=re.compile(r"olp[-_]?(upd[-_])?new[-_]?used[-_]?count", re.I))
+    if not offer_count_tag:
+        offer_count_tag = soup.find("a", href=re.compile(r"/gp/offer-listing/", re.I))
+ 
+    if offer_count_tag:
+        match = re.search(r"(\d+)", offer_count_tag.get_text())
+        if match:
+            seller_count = int(match.group(1))
+ 
+    if seller_count is None:
+        # Amazon sometimes shows "12 New from ₹499" as plain text near the
+        # price block instead of a dedicated element with a stable id.
+        text_match = re.search(r"(\d+)\s*new\s*from", soup.get_text(), re.I)
+        if text_match:
+            seller_count = int(text_match.group(1))
+ 
+    if seller_count is None and sellers:
+        # We at least confirmed ONE seller from "Sold by" — that's a real
+        # floor, not a guess, so it's fine to use as the count.
+        seller_count = len(sellers)
+ 
+    return sellers, seller_count
+ 
 
 def _is_fba(soup):
     return bool(soup.find(string=re.compile(r"Fulfilled by Amazon", re.I)))
