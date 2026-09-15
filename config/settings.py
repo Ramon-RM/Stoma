@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_SECRET: str
     RAZORPAY_WEBHOOK_SECRET: str                     # set in Razorpay dashboard
 
+    # ── Paddle (global payments) ──────────────────────────────────────────────
+    PADDLE_API_KEY: str = ""
+    PADDLE_WEBHOOK_SECRET: str = ""
+    PADDLE_ENVIRONMENT: Literal["sandbox", "production"] = "sandbox"
+
     # ── Rate limiting ──────────────────────────────────────────────────────────
     RATE_LIMIT_PER_MINUTE: int = 30                  # requests per user per minute
     SCRAPE_TIMEOUT_SECONDS: int = 30                 # max wait for a scrape response

@@ -14,6 +14,8 @@ Jobs registered:
 import asyncio
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from workers.global_bestseller_refresh import run_global_bestseller_refresh
+from config.constants import BSR_REFRESH_INTERVAL_HOURS
 
 from workers.bestseller_refresh import run_daily_bestseller_refresh
 from workers.credit_reset import run_credit_reset
@@ -78,6 +80,14 @@ def start_scheduler() -> None:
         misfire_grace_time=1800,
         replace_existing=True,
     )
+
+    scheduler.add_job(
+    run_global_bestseller_refresh,
+    "interval",
+    hours=BSR_REFRESH_INTERVAL_HOURS,
+    id="global_bestseller_refresh",
+    misfire_grace_time=3600,   # match whatever grace time your other jobs use
+)
 
     scheduler.start()
     logger.info("Scheduler started with 4 jobs registered")
