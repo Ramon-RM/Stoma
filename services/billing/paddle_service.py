@@ -85,7 +85,8 @@ async def create_checkout_transaction(
     user_id: str, email: str, marketplace: Marketplace, plan: str, billing_cycle: str,
 ) -> dict:
     """
-    Creates a draft Paddle transaction for one plan+cycle. Returns
+    Creates a draft Paddle transaction using a real Paddle price_id (looked
+    up from global_plan_pricing), not an inline non-catalog price. Returns
     {"transaction_id", "amount_cents", "currency", "plan", "billing_cycle"}
     for the frontend to hand to Paddle.js's checkout overlay.
     """
@@ -95,13 +96,24 @@ async def create_checkout_transaction(
     if billing_cycle not in ("monthly", "quarterly"):
         raise ValueError("billing_cycle must be 'monthly' or 'quarterly'.")
 
+    price_id = (
+        pricing.get("paddle_price_id_monthly") if billing_cycle == "monthly"
+        else pricing.get("paddle_price_id_quarterly")
+    )
+    if not price_id:
+        raise ValueError(
+            f"No Paddle price_id set for {plan}/{billing_cycle} [{marketplace.value}] — "
+            f"create the Price in Paddle's dashboard and save its pri_... ID into "
+            f"global_plan_pricing first."
+        )
+
     amount_cents = (
         pricing["monthly_price_cents"] if billing_cycle == "monthly"
         else pricing["quarterly_price_cents"]
     )
 
     payload = {
-        "items": [_build_price_object(plan, billing_cycle, amount_cents)],
+        "items": [{"price_id": price_id, "quantity": 1}],
         "customer": {"email": email},
         "custom_data": {
             "user_id": user_id, "marketplace": marketplace.value,
@@ -121,7 +133,7 @@ async def create_checkout_transaction(
     return {
         "transaction_id": data.get("id"),
         "amount_cents":   amount_cents,
-        "currency":       "USD",
+        "currency":       pricing.get("currency", "USD"),
         "plan":           plan,
         "billing_cycle":  billing_cycle,
     }
