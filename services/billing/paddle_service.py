@@ -143,7 +143,7 @@ def _build_price_object(plan: str, billing_cycle: str, amount_cents: int) -> dic
     label = "3-Month Launch Pass" if billing_cycle == "quarterly" else "Monthly"
     return {
         "price": {
-            "description": f"Stoma Global — {plan.title()} ({label})",
+            "description": f"AppStoma Global — {plan.title()} ({label})",
             "unit_price": {"amount": str(amount_cents), "currency_code": "USD"},
             "quantity": {"minimum": 1, "maximum": 1},
         },

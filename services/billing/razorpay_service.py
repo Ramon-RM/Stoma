@@ -46,7 +46,7 @@ def create_order(plan: Plan) -> dict:
         "currency": "INR",
         "notes": {
             "plan":      plan.value,
-            "product":   "Stoma",
+            "product":   "AppStoma",
         }
     })
 
