@@ -38,6 +38,7 @@ from config.database import get_anon_client, get_service_client
 from config.global_constants import Marketplace, MARKETPLACE_CONFIG
 from services.trending.groq_client import ask_groq_json  # reused, not duplicated — same provider as global_optimizer.py
 from logs.logger import get_logger
+from services.product.global_sales_estimator import estimate_global_monthly_sales, estimate_global_monthly_revenue
 
 logger = get_logger(__name__)
 
@@ -304,3 +305,110 @@ def _write_briefing(user_id: str, marketplace: Marketplace, asin: str, verdict_l
         }).execute()
     except Exception as e:
         logger.warning(f"[global] Briefing write failed (non-fatal): {e}")
+
+
+def _price_volatility_pct(snapshots: list[dict]) -> float:
+    """Mirrors India's compute_quick_stats() exactly: (max-min)/min, not stdev-based."""
+    prices = [s["price"] for s in snapshots if s.get("price")]
+    if not prices or min(prices) <= 0:
+        return 0.0
+    return round(((max(prices) - min(prices)) / min(prices)) * 100, 1)
+
+
+def _vulnerability_score(
+    bsr_trend_pct: Optional[float],
+    stockout_ratio: float,
+    review_velocity: int,
+    snapshot_count: int,
+    price_volatility_pct: float,
+) -> int:
+    """
+    Byte-for-byte port of India's _score_vulnerability() — same baseline,
+    same weights — so a score means the same thing in every marketplace.
+    """
+    score = 40.0
+
+    if bsr_trend_pct is not None:
+        score += max(-25, min(25, -bsr_trend_pct * 0.6))
+
+    score += stockout_ratio * 25
+
+    if snapshot_count >= 3 and review_velocity <= 2:
+        score += 10
+
+    if price_volatility_pct >= 15:
+        score += 10
+
+    return int(max(0, min(100, round(score))))
+
+
+async def get_intelligence_preview(user_id: str, marketplace: Marketplace, asin: str) -> Optional[dict]:
+    """
+    Free, no-AI quick stats for the inline watchlist expand — now computed
+    the same way as India's compute_quick_stats(): oldest-vs-newest
+    snapshot, raw review growth (not a weekly rate), stockout ratio over
+    the whole window rather than just the signals-dict summary.
+    """
+    db = get_anon_client()
+
+    watchlist_res = (
+        db.table("global_competitor_watchlist")
+        .select("id")
+        .eq("user_id", user_id)
+        .eq("asin", asin)
+        .eq("marketplace", marketplace.value)
+        .execute()
+    )
+    if not watchlist_res.data:
+        return None
+
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+    snap_res = (
+        db.table("global_competitor_snapshots")
+        .select("scraped_at, price, bsr, rating, review_count, in_stock")
+        .eq("asin", asin)
+        .eq("marketplace", marketplace.value)
+        .gte("scraped_at", cutoff)
+        .order("scraped_at", desc=False)
+        .execute()
+    )
+    snapshots = snap_res.data or []
+    if len(snapshots) < 2:
+        return None
+
+    oldest, newest = snapshots[0], snapshots[-1]
+
+    price_volatility_pct = _price_volatility_pct(snapshots)
+    review_velocity = max((newest.get("review_count") or 0) - (oldest.get("review_count") or 0), 0)
+
+    bsr_trend_pct = None
+    old_bsr, new_bsr = oldest.get("bsr"), newest.get("bsr")
+    if old_bsr and new_bsr and old_bsr > 0:
+        bsr_trend_pct = round(((old_bsr - new_bsr) / old_bsr) * 100, 1)  # positive = improving
+
+    stockout_ratio = sum(1 for s in snapshots if not s.get("in_stock", True)) / len(snapshots)
+
+    vulnerability_score = _vulnerability_score(
+        bsr_trend_pct=bsr_trend_pct,
+        stockout_ratio=stockout_ratio,
+        review_velocity=review_velocity,
+        snapshot_count=len(snapshots),
+        price_volatility_pct=price_volatility_pct,
+    )
+
+    latest_bsr = newest.get("bsr")
+    latest_price = newest.get("price") or 0
+    est_sales = estimate_global_monthly_sales(latest_bsr, marketplace) if latest_bsr else None
+    est_revenue = estimate_global_monthly_revenue(latest_bsr, latest_price, marketplace) if latest_bsr else None
+
+    return {
+        "asin": asin,
+        "estimated_monthly_sales": est_sales,
+        "estimated_monthly_revenue": est_revenue,
+        "review_velocity": review_velocity,
+        "price_volatility_pct": price_volatility_pct,
+        "bsr_trend_pct": bsr_trend_pct,
+        "vulnerability_score": vulnerability_score,
+        "window_days": SNAPSHOT_WINDOW_DAYS,
+    }
+

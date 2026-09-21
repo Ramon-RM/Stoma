@@ -26,7 +26,7 @@ from services.competitor.global_tracker import (
     remove_from_watchlist, refresh_competitor, mark_alerts_read,
 )
 from services.competitor.global_intelligence import (
-    generate_intelligence_briefing, get_briefing_history, INTEL_BRIEFING_COST,
+    generate_intelligence_briefing, get_briefing_history, get_intelligence_preview, INTEL_BRIEFING_COST,
 )
 from config.global_constants import Marketplace
 from config.constants import CreditCost
@@ -207,3 +207,17 @@ def intelligence_history(
     require_global_plan(current_user)
     asin = asin.upper().strip()
     return {"briefings": get_briefing_history(current_user["id"], marketplace, asin)}
+
+@router.get("/{asin}/intelligence-preview")
+async def intelligence_preview(
+    asin: str,
+    marketplace: Marketplace = Query(...),
+    current_user: dict = Depends(get_current_global_user),
+):
+    """Free quick stats shown inline on watchlist expand — no credit cost, same role as India's version."""
+    require_global_plan(current_user)
+    asin = asin.upper().strip()
+    result = await get_intelligence_preview(current_user["id"], marketplace, asin)
+    if not result:
+        raise HTTPException(status_code=404, detail="Not enough tracked history yet.")
+    return result
