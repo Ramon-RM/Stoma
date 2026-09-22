@@ -240,17 +240,45 @@ def parse_product_page(html: str, asin: str, marketplace: Marketplace) -> Option
     return product
 
 
+# Amazon.co.uk (and some Amazon.com pages) often label this "Amazon
+# Bestsellers Rank" (no space) instead of "Best Sellers Rank", and often
+# render it as a <li> in the detail-bullets list instead of a <th>/<td>
+# table row. This tries the old table format first, then both of those.
+_BSR_LABEL_RE = re.compile(r"Best\s*Sellers?\s*Rank", re.I)
+_BSR_VALUE_RE = re.compile(r"#?\s?([\d,]+)\s+in\s+([^(#\n]+?)(?:\s*\(|$)")
+
+
 def _parse_bsr(soup):
-    bsr_section = soup.find("th", string=re.compile(r"Best Sellers Rank", re.I))
+    # Strategy 1: classic th/td table
+    bsr_section = soup.find("th", string=_BSR_LABEL_RE)
     if bsr_section:
         bsr_td = bsr_section.find_next_sibling("td")
         if bsr_td:
-            text = bsr_td.get_text()
-            match = re.search(r"#([\d,]+)\s+in\s+([^(#\n]+)", text)
+            match = _BSR_VALUE_RE.search(bsr_td.get_text(" ", strip=True))
             if match:
                 return _clean_int(match.group(1)), match.group(2).strip()
-    return None, None
 
+    # Strategy 2: detail-bullets list format (common on .com/.co.uk)
+    bullets = soup.find("div", id="detailBulletsWrapper_feature_div")
+    if bullets:
+        label = bullets.find(string=_BSR_LABEL_RE)
+        if label:
+            container = label.find_parent("li") or label.find_parent("span")
+            if container:
+                match = _BSR_VALUE_RE.search(container.get_text(" ", strip=True))
+                if match:
+                    return _clean_int(match.group(1)), match.group(2).strip()
+
+    # Strategy 3: last resort — find the label anywhere on the page
+    label = soup.find(string=_BSR_LABEL_RE)
+    if label:
+        parent = label.find_parent(["li", "tr", "td", "span", "div"])
+        if parent:
+            match = _BSR_VALUE_RE.search(parent.get_text(" ", strip=True))
+            if match:
+                return _clean_int(match.group(1)), match.group(2).strip()
+
+    return None, None
 
 def _parse_images(soup):
     urls = []

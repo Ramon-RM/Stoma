@@ -26,7 +26,7 @@ used throughout the global_* files.
 
 import asyncio
 from typing import Optional
-from config.database import get_anon_client, get_service_client
+from config.database import get_service_client
 from config.global_constants import Marketplace, MARKETPLACE_CONFIG
 from config.constants import CreditCost
 from services.scraper.global_brightdata_client import scrape_global_amazon_product
@@ -61,7 +61,11 @@ async def run_global_bestseller_refresh() -> dict:
 
 
 async def _refresh_marketplace(marketplace: Marketplace) -> dict:
-    db = get_anon_client()
+    # Background workers have no logged-in user, so the anon client's RLS
+    # scope (auth.uid() = user_id) blocks it from ever seeing a row here —
+    # this silently returned an empty list forever. Service client bypasses
+    # RLS, same as every other cross-user background job in this codebase.
+    db = get_service_client()
     refreshed, failed = 0, 0
 
     try:

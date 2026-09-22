@@ -43,7 +43,7 @@ from services.product.global_sales_estimator import estimate_global_monthly_sale
 logger = get_logger(__name__)
 
 INTEL_BRIEFING_COST = 15
-
+GLOBAL_SNAPSHOT_WINDOW_DAYS = 90
 
 async def generate_intelligence_briefing(user_id: str, marketplace: Marketplace, asin: str) -> dict:
     """
@@ -89,10 +89,10 @@ async def generate_intelligence_briefing(user_id: str, marketplace: Marketplace,
     )
     snapshots = snap_res.data or []
 
-    if len(snapshots) < 2:
+    if len(snapshots) < 1:
         raise ValueError(
-            f"Not enough history for {asin} yet — need at least 2 snapshots. "
-            f"Check back after the next refresh cycle."
+            f"Not tracking {asin} yet, or the first scrape hasn't landed. "
+            f"Check back in a few minutes."
         )
 
     signals = _extract_signals(snapshots)
@@ -373,7 +373,7 @@ async def get_intelligence_preview(user_id: str, marketplace: Marketplace, asin:
         .execute()
     )
     snapshots = snap_res.data or []
-    if len(snapshots) < 2:
+    if len(snapshots) < 1:
         return None
 
     oldest, newest = snapshots[0], snapshots[-1]
@@ -409,6 +409,8 @@ async def get_intelligence_preview(user_id: str, marketplace: Marketplace, asin:
         "price_volatility_pct": price_volatility_pct,
         "bsr_trend_pct": bsr_trend_pct,
         "vulnerability_score": vulnerability_score,
-        "window_days": SNAPSHOT_WINDOW_DAYS,
+        "window_days": GLOBAL_SNAPSHOT_WINDOW_DAYS,
+        "snapshots_used": len(snapshots),
+        "insufficient_history": len(snapshots) < 2,
     }
 
