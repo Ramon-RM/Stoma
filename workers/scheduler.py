@@ -14,6 +14,7 @@ Jobs registered:
 import asyncio
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from config.constants import BSR_REFRESH_INTERVAL_HOURS
 
 
 from workers.bestseller_refresh import run_daily_bestseller_refresh

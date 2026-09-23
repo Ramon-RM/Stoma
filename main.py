@@ -58,11 +58,9 @@ def health():
 @app.on_event("startup")
 def on_startup():
     logger.info(f"Stoma API v{settings.APP_VERSION} starting — env: {settings.ENVIRONMENT}")
-    start_scheduler() 
 
 
 @app.on_event("shutdown")
 def on_shutdown():
     logger.info("Stoma API shutting down")
-    stop_scheduler()
 
