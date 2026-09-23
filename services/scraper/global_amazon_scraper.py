@@ -278,6 +278,19 @@ def _parse_bsr(soup):
             if match:
                 return _clean_int(match.group(1)), match.group(2).strip()
 
+
+    # DIAGNOSTIC — safe, additive only. Logs what the page actually contains
+    # around any "sellers rank" mention so we can see the real HTML shape
+    # instead of guessing at the regex again.
+    from logs.logger import get_logger as _get_logger
+    _logger = _get_logger(__name__)
+    any_mention = soup.find(string=re.compile(r"sellers?\s*rank", re.I))
+    if any_mention:
+        parent = any_mention.find_parent(["li", "tr", "td", "span", "div"])
+        _logger.warning(f"[bsr-debug] found mention but no match: {parent.get_text(' ', strip=True)[:300] if parent else any_mention[:300]}")
+    else:
+        _logger.warning("[bsr-debug] no 'sellers rank' text found anywhere on page")
+
     return None, None
 
 def _parse_images(soup):
