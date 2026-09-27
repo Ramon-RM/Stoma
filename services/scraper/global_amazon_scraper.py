@@ -399,4 +399,6 @@ def _is_fba(soup):
 
 
 def _parse_stock(soup):
-    return not bool(soup.find(string=re.compile(r"Currently unavailable|Out of Stock", re.I)))
+    availability = soup.find(id="availability")
+    text = availability.get_text() if availability else soup.get_text()
+    return not bool(re.search(r"Currently unavailable|Out of Stock", text, re.I))
