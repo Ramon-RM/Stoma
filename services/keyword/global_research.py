@@ -57,7 +57,10 @@ from typing import Optional
 from config.database import get_anon_client, get_service_client
 from config.constants import Platform
 from config.global_constants import Marketplace
-from services.scraper.global_brightdata_client import scrape_global_amazon_suggestions, scrape_global_amazon_product
+from services.scraper.global_brightdata_client import scrape_global_amazon_product
+from services.cache.cached_scrapers import scrape_global_amazon_suggestions
+from services.cache.redis_cache import make_key
+from services.cache.keyword_cache import cached_keyword_search
 from services.scraper.global_amazon_scraper import parse_product_page
 from services.product.sales_estimator import estimate_search_volume  # reused, not duplicated
 from services.keyword.research import _STOPWORDS  # reused, not duplicated
@@ -74,7 +77,7 @@ def is_asin(value: str) -> bool:
     return bool(ASIN_PATTERN.match(value.strip().upper()))
 
 
-async def research_global_keywords(seed_keyword: str, marketplace: Marketplace, user_id: str) -> KeywordSearchResponse:
+async def research_global_keywords_uncached(seed_keyword: str, marketplace: Marketplace, user_id: str) -> KeywordSearchResponse:
     raw = seed_keyword.strip()
 
     if is_asin(raw):
@@ -335,3 +338,16 @@ def get_global_search_history(user_id: str, marketplace: Marketplace) -> list[di
         return res.data or []
     except Exception:
         return []
+
+
+async def research_global_keywords(seed_keyword: str, marketplace: Marketplace, user_id: str) -> KeywordSearchResponse:
+    raw = seed_keyword.strip()
+    asin_mode = is_asin(raw)
+    seed = raw.upper() if asin_mode else raw.lower()
+    return await cached_keyword_search(
+        key=make_key("kw", marketplace.value, "base", seed),
+        compute=lambda: _research_global_keywords_uncached(seed_keyword, marketplace, user_id),
+        write_history=lambda n: _write_history(user_id, seed, marketplace, n),
+        response_cls=KeywordSearchResponse,
+        fallback_terms=set() if asin_mode else set(_fallback_variants(seed)) | {seed},
+    )

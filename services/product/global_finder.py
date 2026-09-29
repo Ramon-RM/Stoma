@@ -10,7 +10,7 @@ ReviewSummary) directly by import — those are pure data shapes with
 nothing India-specific baked in, so only the orchestration logic needed
 duplicating, not the models.
 """
-
+from services.cache.redis_cache import cached_call, make_key, TTL_PRODUCT_SEARCH
 from datetime import datetime, timezone
 from typing import Optional
 from config.database import get_anon_client, get_service_client
@@ -32,21 +32,22 @@ logger = get_logger(__name__)
 async def search_global_products(request: ProductSearchRequest, marketplace: Marketplace) -> ProductSearchResponse:
     keyword = request.keyword.strip().lower()
 
-    cached = _get_search_cache(keyword, marketplace, request.category)
-    if cached:
-        logger.info(f"[global] Cache HIT for '{keyword}' [{marketplace.value}]")
-        products = _fetch_products_from_cache(cached["asins"], marketplace)
-    else:
+    async def _load_products():
+        cached = _get_search_cache(keyword, marketplace, request.category)
+        if cached:
+            logger.info(f"[global] Cache HIT (postgres) for '{keyword}' [{marketplace.value}]")
+            return _fetch_products_from_cache(cached["asins"], marketplace)
+
         logger.info(f"[global] Cache MISS for '{keyword}' [{marketplace.value}] — scraping now")
         html = await scrape_global_amazon_search(keyword, marketplace, request.page)
         if not html:
             logger.error(f"[global] scrape returned None [{marketplace.value}]")
-            return _empty_response(keyword)
+            return []
 
         raw_products = parse_search_results(html, marketplace)
         if not raw_products:
             logger.error(f"[global] 0 products for '{keyword}' [{marketplace.value}]")
-            return _empty_response(keyword)
+            return []
 
         scored   = score_and_rank_global(raw_products, marketplace)
         enriched = _enrich_with_estimates(scored, marketplace)
@@ -54,7 +55,13 @@ async def search_global_products(request: ProductSearchRequest, marketplace: Mar
         asins = [p["asin"] for p in enriched if p.get("asin")]
         _write_product_cache(enriched, marketplace)
         _write_search_cache(keyword, marketplace, request.category, asins, len(enriched))
-        products = enriched
+        return enriched
+
+    redis_key = make_key("search", marketplace.value, keyword, request.category or "-", request.page)
+    products = await cached_call(redis_key, TTL_PRODUCT_SEARCH, _load_products)
+
+    if not products:
+        return _empty_response(keyword)
 
     products = _apply_filters(products, request)
 
@@ -70,7 +77,7 @@ async def search_global_products(request: ProductSearchRequest, marketplace: Mar
         products=product_results,
         page=request.page,
         total_pages=max(1, -(-len(products) // page_size)),
-        credits_used=5,   # same per-action cost as India — confirmed shared across markets
+        credits_used=5,
     )
 
 

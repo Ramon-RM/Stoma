@@ -5,6 +5,7 @@ Orchestrates the full product search flow.
 Now includes estimated monthly sales + revenue in every result.
 """
 
+from services.cache.redis_cache import cached_call, make_key, TTL_PRODUCT_SEARCH
 from datetime import datetime, timezone
 from typing import Optional
 from config.database import get_anon_client, get_service_client
@@ -34,18 +35,19 @@ async def search_products(request: ProductSearchRequest) -> ProductSearchRespons
 
     logger.info(f"search_products called: keyword='{keyword}' platform={platform}")
 
-    cached = _get_search_cache(keyword, platform, request.category)
-    if cached:
-        logger.info(f"Cache HIT for '{keyword}'")
-        products = _fetch_products_from_cache(cached["asins"], platform)
-    else:
+    async def _load_products():
+        cached = _get_search_cache(keyword, platform, request.category)
+        if cached:
+            logger.info(f"Cache HIT (postgres) for '{keyword}'")
+            return _fetch_products_from_cache(cached["asins"], platform)
+
         logger.info(f"Cache MISS for '{keyword}' — scraping now")
         raw_products = await _scrape_search(keyword, platform, request.page)
         logger.info(f"Scrape returned {len(raw_products)} raw products")
 
         if not raw_products:
             logger.error(f"0 products for '{keyword}' — check Bright Data zone")
-            return _empty_response(keyword, platform)
+            return []
 
         scored   = score_and_rank(raw_products)
         enriched = enrich_products_with_estimates(scored)
@@ -53,7 +55,13 @@ async def search_products(request: ProductSearchRequest) -> ProductSearchRespons
         asins = [p["asin"] for p in enriched if p.get("asin")]
         _write_product_cache(enriched, platform)
         _write_search_cache(keyword, platform, request.category, asins, len(enriched))
-        products = enriched
+        return enriched
+
+    redis_key = make_key("search", platform.value, keyword, request.category or "-", request.page)
+    products = await cached_call(redis_key, TTL_PRODUCT_SEARCH, _load_products)
+
+    if not products:
+        return _empty_response(keyword, platform)
 
     products = _apply_filters(products, request)
 
@@ -61,7 +69,6 @@ async def search_products(request: ProductSearchRequest) -> ProductSearchRespons
     start         = (request.page - 1) * page_size
     page_products = products[start: start + page_size]
 
-    # Estimated search volume for the keyword
     est_search_volume = estimate_search_volume(keyword, len(products))
 
     market_overview = _build_market_overview(keyword, platform, products, est_search_volume)

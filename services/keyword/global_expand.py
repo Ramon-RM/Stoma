@@ -26,6 +26,9 @@ services/competitor/global_intelligence.py.
 """
 
 import re
+from services.cache.redis_cache import make_key
+from services.cache.keyword_cache import cached_keyword_search
+from services.keyword.global_research import _fallback_variants
 from typing import Optional
 from config.constants import Platform
 from config.global_constants import Marketplace
@@ -44,7 +47,7 @@ KEYWORD_EXPAND_COST = 40
 KEYWORD_EXPAND_LIMIT = 100
 
 
-async def research_global_keywords_expanded(seed_keyword: str, marketplace: Marketplace, user_id: str) -> KeywordSearchResponse:
+async def research_global_keywords_expanded_uncached(seed_keyword: str, marketplace: Marketplace, user_id: str) -> KeywordSearchResponse:
     """Same seed/ASIN detection as research_global_keywords(), but pulls up to 100 keywords. Pro + Scale only — gated in the route, not here."""
     raw = seed_keyword.strip()
     if is_asin(raw):
@@ -160,3 +163,15 @@ def _extract_keyword_phrases_expanded(title: str, bullets: list[str], brand: Opt
                     phrases.append(phrase)
 
     return phrases
+
+async def research_global_keywords_expanded(seed_keyword: str, marketplace: Marketplace, user_id: str) -> KeywordSearchResponse:
+    raw = seed_keyword.strip()
+    asin_mode = is_asin(raw)
+    seed = raw.upper() if asin_mode else raw.lower()
+    return await cached_keyword_search(
+        key=make_key("kw", marketplace.value, "expand", seed),
+        compute=lambda: _research_global_keywords_expanded_uncached(seed_keyword, marketplace, user_id),
+        write_history=lambda n: _write_history(user_id, seed, marketplace, n),
+        response_cls=KeywordSearchResponse,
+        fallback_terms=set() if asin_mode else set(_fallback_variants(seed)) | {seed},
+    )

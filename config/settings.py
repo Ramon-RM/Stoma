@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     # ── Internal automation ───────────────────────────────────────────────────
     INTERNAL_CRON_SECRET: str = ""                   # shared secret for /internal/* endpoints (cron-job.org)
 
+    # ── Redis (optional cache — empty = disabled) ──────────────────────────────
+    REDIS_URL: str = ""
+
     # ── Claude API (Phase 2+) ─────────────────────────────────────────────────
     ANTHROPIC_API_KEY: str = ""                      # empty until Phase 2
 

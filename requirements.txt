@@ -28,6 +28,9 @@ pydantic==2.9.2
 pydantic-settings==2.5.2
 pydantic[email]==2.9.2
 
+#Redis 
+redis==5.0.8
+
 # Background jobs (Phase 1 workers)
 apscheduler==3.10.4
 
