@@ -37,18 +37,32 @@ def _sanitize_redis_url(raw: str) -> str:
     """
     Upstash's dashboard shows a full CLI command (`redis-cli --tls -u redis://...`)
     right next to the actual URL, and it's an easy copy-paste mistake to grab the
-    whole line. This strips that down to just the URL so a bad paste degrades to
-    "still works" rather than crashing every request.
+    whole line. This strips that down to just the URL.
+
+    It also upgrades a bare `redis://` scheme to `rediss://` (TLS) — Upstash's
+    CLI snippet enables TLS via a separate `--tls` flag rather than the URL
+    scheme, but redis-py has no equivalent flag: it decides TLS purely from
+    the scheme. Left as `redis://`, the client opens a plain connection to a
+    TLS-only port, and Upstash silently closes it — which looks identical to
+    an idle-timeout drop, but isn't, and won't be fixed by retrying.
     """
     s = raw.strip()
     for token in ("redis-cli", "-u", "--tls"):
         s = s.replace(token, " ")
     s = s.strip()
+
+    url = None
     for part in s.split():
         if part.startswith(("redis://", "rediss://", "unix://")):
-            return part
-    return s
+            url = part
+            break
+    if url is None:
+        return s
 
+    if url.startswith("redis://"):
+        url = "rediss://" + url[len("redis://"):]
+
+    return url
 
 def _get_client():
     global _client
