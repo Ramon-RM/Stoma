@@ -1,82 +1,113 @@
 """
-config/global_margin_constants.py
+config/global_margin_constants.py   (REWRITTEN — September 2026)
 ------------------------------------------------------------------------------
-NEW FILE. config/constants.py (India) and config/global_fee_constants.py
-(the coarse blended-average fees used only for the Opportunity Score) are
-both untouched.
+Per-category fee tables for Amazon.com (US) and Amazon.co.uk (GB).
 
-Real, per-category fee tables for the Margin Calculator on Amazon.com (US)
-and Amazon.co.uk (GB) — the same level of detail as India's
-AMAZON_REFERRAL_FEES / GST_RATES / AMAZON_FBA_FEES in config/constants.py,
-just denominated in USD / GBP.
+VERIFIED (Sep 2026, from Amazon's 2026 rate cards as published):
+  US : FBA fulfilment card banded by price (<$10, $10-$50, >$50), effective
+       15 Jan 2026; +3.5% fuel & logistics surcharge from 17 Apr 2026; peak
+       surcharge 15 Oct - 14 Jan; apparel ~ +$0.40; referral fees unchanged
+       in 2026; beauty/personal care/baby tier at $10, grocery at $15.
+  GB : referral cuts Jan 2026 (clothing 5% <=£15 / 10% £15-£20, home 8% <=£20,
+       grocery 5% <=£10); +1.5% fuel surcharge from 17 Apr 2026; Low-Price
+       FBA up to £20 (~£0.40 cheaper, from £2.19); 2% Digital Services Tax on
+       referral + FBA fees; minimum referral fee £0.25.
 
-ACCURACY NOTE: sourced from Amazon's published fee schedules — the same
-numbers already shown on app/guides/amazon-referral-fees-usa and
--uk — plus Amazon's published FBA fulfilment weight tables. A few
-categories (apparel, beauty, grocery) are genuinely price-tiered on
-Amazon; simplified here to their top-tier flat rate, same simplification
-your India calculator already makes. Amazon updates these periodically —
-confirm in Seller Central before treating as exact.
+ESTIMATES: UK FBA weight table (approximate), US bulky/extra-large rates
+(pre-2026 split), US peak surcharge (midpoint of the $0.19-$0.29 range).
+The calculator lets the seller override the fulfilment fee with their exact
+figure from Seller Central.
+
+UK referral rates below are BASE rates — the 2% DST is added as its own line
+in the calculator (the old table had it baked into the percentages).
 """
 
 from config.global_constants import Marketplace
+
+INF = float("inf")
+
+GLOBAL_FEE_DATA_AS_OF = "September 2026"
 
 
 # ══════════════════════════════════════════════════════════════════════════
 # US (Amazon.com)
 # ══════════════════════════════════════════════════════════════════════════
 
+# Headline (top-tier) rate per category
 US_REFERRAL_FEES: dict[str, float] = {
-    "mobile_phones":        0.08,   # Cell Phone Devices
-    "mobile_accessories":   0.15,   # Cell Phone Accessories
-    "laptops":               0.06,   # Computers
-    "computers":              0.06,
-    "cameras":                0.08,
-    "televisions":            0.08,   # Electronics
-    "audio_video":            0.08,
-    "large_appliances":       0.15,
-    "small_appliances":       0.15,
-    "clothing":                0.17,   # Apparel, top tier of 5–17%
-    "footwear":                0.15,   # Shoes, Handbags & Sunglasses
-    "watches":                 0.15,
-    "jewellery_fashion":       0.20,
-    "home_kitchen":            0.15,
-    "furniture":               0.15,   # tiered — see FURNITURE_TIER_* below
-    "kitchen_cookware":        0.15,
-    "beauty":                  0.15,   # top tier of 8–15%
-    "health_personal_care":    0.15,   # top tier of 8–15%
-    "baby_products":           0.08,
-    "books":                   0.15,
-    "sports_fitness":          0.15,
-    "toys_games":              0.15,
-    "grocery_gourmet":         0.15,   # top tier of 8–15%
-    "automotive":              0.12,
-    "default":                 0.15,
+    "mobile_phones":        0.08,
+    "mobile_accessories":   0.15,
+    "laptops":              0.06,
+    "computers":            0.06,
+    "cameras":              0.08,
+    "televisions":          0.08,
+    "audio_video":          0.08,
+    "large_appliances":     0.15,
+    "small_appliances":     0.15,
+    "clothing":             0.17,
+    "footwear":             0.15,
+    "watches":              0.16,
+    "jewellery_fashion":    0.20,
+    "home_kitchen":         0.15,
+    "furniture":            0.15,
+    "kitchen_cookware":     0.15,
+    "beauty":               0.15,
+    "health_personal_care": 0.15,
+    "baby_products":        0.15,
+    "books":                0.15,
+    "sports_fitness":       0.15,
+    "toys_games":           0.15,
+    "grocery_gourmet":      0.15,
+    "automotive":           0.12,
+    "default":              0.15,
 }
 
-FURNITURE_TIER_THRESHOLD_USD = 200.0
-FURNITURE_TIER_ABOVE_RATE_US = 0.10   # 10% on the portion of price above $200
+# Whole-price tiers: (max_price_inclusive, rate) — the rate applies to the WHOLE price
+US_REFERRAL_THRESHOLD_TIERS: dict[str, list] = {
+    "clothing":             [(15.0, 0.05), (20.0, 0.10), (INF, 0.17)],
+    "beauty":               [(10.0, 0.08), (INF, 0.15)],
+    "health_personal_care": [(10.0, 0.08), (INF, 0.15)],
+    "baby_products":        [(10.0, 0.08), (INF, 0.15)],
+    "grocery_gourmet":      [(15.0, 0.08), (INF, 0.15)],
+}
 
-# Amazon only charges a flat "media closing fee" on a handful of media
-# categories (books, music, video/DVD). Everything else is $0.
+# Marginal tiers: each rate applies only to the slice of price inside that band
+US_REFERRAL_MARGINAL_TIERS: dict[str, list] = {
+    "furniture":         [(200.0, 0.15), (INF, 0.10)],
+    "jewellery_fashion": [(250.0, 0.20), (INF, 0.05)],
+    "watches":           [(1500.0, 0.16), (INF, 0.03)],
+}
+
+US_MIN_REFERRAL_FEE = 0.30
+
+# Kept for backward compatibility
+FURNITURE_TIER_THRESHOLD_USD = 200.0
+FURNITURE_TIER_ABOVE_RATE_US = 0.10
+
 US_MEDIA_CLOSING_FEE = 1.80
 US_MEDIA_CATEGORIES = {"books", "music", "video_games"}
 
-# FBA fulfilment fee — Standard size, weight-banded (USD). Weight stored
-# in grams for consistency with the rest of the app; converted from the
-# pound-based tiers Amazon actually publishes.
-US_FBA_FEES: list[dict] = [
-    {"max_weight_g": 113,     "fee": 3.06},   # up to 4 oz
-    {"max_weight_g": 227,     "fee": 3.15},   # 4–8 oz
-    {"max_weight_g": 340,     "fee": 3.24},   # 8–12 oz
-    {"max_weight_g": 454,     "fee": 3.35},   # 12–16 oz
-    {"max_weight_g": 907,     "fee": 4.71},   # 1–2 lb
-    {"max_weight_g": 1361,    "fee": 5.40},   # 2–3 lb
-    {"max_weight_g": 9072,    "fee": 5.40, "per_kg_above": 0.35},   # 3–20 lb
-    {"max_weight_g": 999_999, "fee": 9.61, "per_kg_above": 0.42},   # 20lb+
+# FBA fulfilment (non-apparel), 2026 card. Rows: (max_oz, under_$10, $10-$50, over_$50)
+US_FBA_SMALL_STANDARD = [
+    (2,  2.43, 3.32, 3.58), (4,  2.49, 3.42, 3.68), (6,  2.56, 3.45, 3.71), (8,  2.66, 3.54, 3.80),
+    (10, 2.77, 3.68, 3.94), (12, 2.82, 3.78, 4.04), (14, 2.92, 3.91, 4.17), (16, 2.95, 3.96, 4.22),
 ]
+US_FBA_LARGE_STANDARD = [
+    (4,  2.91, 3.73, 3.99), (8,  3.13, 3.95, 4.21), (12, 3.38, 4.20, 4.46), (16, 3.78, 4.60, 4.86),
+    (20, 4.22, 5.04, 5.30), (24, 4.60, 5.42, 5.68), (28, 4.75, 5.57, 5.83), (32, 5.00, 5.82, 6.08),
+    (36, 5.10, 5.92, 6.18), (40, 5.28, 6.10, 6.36), (44, 5.44, 6.26, 6.52), (48, 5.85, 6.67, 6.93),
+]
+# 3 lb - 20 lb: base per price band, + $0.08 for every extra 4 oz above 3 lb
+US_FBA_LARGE_STANDARD_3LB_PLUS = (6.15, 6.97, 7.23)
+US_FBA_LARGE_STANDARD_STEP_PER_4OZ = 0.08
+# Bulky / extra-large (pre-2026-split figures — ESTIMATE, confirm in Seller Central)
+US_FBA_LARGE_BULKY_BASE, US_FBA_LARGE_BULKY_PER_LB = 9.73, 0.42
+US_FBA_XL_BASE, US_FBA_XL_PER_LB = 26.33, 0.38
 
-# Self-fulfilled (FBM) shipping estimate, USD, rough USPS/UPS ground rates.
+US_FBA_FUEL_SURCHARGE   = 0.035     # on every fulfilment fee since 17 Apr 2026
+US_FBA_APPAREL_SURCHARGE = 0.40     # clothing, approx per unit
+US_PEAK_SURCHARGE       = 0.24      # 15 Oct - 14 Jan (midpoint of $0.19-$0.29)
+
 US_SELF_SHIP_RATES: list[dict] = [
     {"max_weight_g": 500,     "fee": 5.50},
     {"max_weight_g": 1000,    "fee": 7.20},
@@ -86,52 +117,69 @@ US_SELF_SHIP_RATES: list[dict] = [
 ]
 
 
+def is_peak_season(today=None) -> bool:
+    """US/UK peak fulfilment window: 15 Oct - 14 Jan."""
+    from datetime import date
+    d = today or date.today()
+    return (d.month == 10 and d.day >= 15) or d.month in (11, 12) or (d.month == 1 and d.day <= 14)
+
+
 # ══════════════════════════════════════════════════════════════════════════
-# GB (Amazon.co.uk)
+# GB (Amazon.co.uk) — BASE rates; 2% DST is applied separately
 # ══════════════════════════════════════════════════════════════════════════
 
 GB_REFERRAL_FEES: dict[str, float] = {
-    "mobile_phones":        0.0721,
-    "mobile_accessories":   0.1442,
-    "laptops":               0.0721,
-    "computers":              0.0721,
-    "cameras":                0.0721,
-    "televisions":            0.0721,
-    "audio_video":            0.0721,
-    "large_appliances":       0.1530,
-    "small_appliances":       0.1530,
-    "clothing":                0.1530,
-    "footwear":                0.1530,
-    "watches":                 0.1530,
-    "jewellery_fashion":       0.20,
-    "home_kitchen":            0.1530,   # Home & Garden
-    "furniture":               0.1530,   # tiered — see FURNITURE_TIER_* below
-    "kitchen_cookware":        0.1530,
-    "beauty":                  0.1530,   # top tier of 10.20–15.30%
-    "health_personal_care":    0.1530,
-    "baby_products":           0.1530,
-    "books":                   0.1530,
-    "sports_fitness":          0.1530,
-    "toys_games":               0.1530,
-    "grocery_gourmet":          0.1530,  # top tier of 8.16–15.30%
-    "automotive":                0.1224,
-    "default":                   0.1530,
+    "mobile_phones":        0.07,
+    "mobile_accessories":   0.14,
+    "laptops":              0.07,
+    "computers":            0.07,
+    "cameras":              0.07,
+    "televisions":          0.07,
+    "audio_video":          0.07,
+    "large_appliances":     0.15,
+    "small_appliances":     0.15,
+    "clothing":             0.15,
+    "footwear":             0.15,
+    "watches":              0.15,
+    "jewellery_fashion":    0.20,
+    "home_kitchen":         0.15,
+    "furniture":            0.15,
+    "kitchen_cookware":     0.15,
+    "beauty":               0.15,
+    "health_personal_care": 0.15,
+    "baby_products":        0.15,
+    "books":                0.15,
+    "sports_fitness":       0.15,
+    "toys_games":           0.15,
+    "grocery_gourmet":      0.15,
+    "automotive":           0.12,
+    "default":              0.15,
 }
+
+# 2026 low-price cuts (whole-price tiers)
+GB_REFERRAL_THRESHOLD_TIERS: dict[str, list] = {
+    "clothing":        [(15.0, 0.05), (20.0, 0.10), (INF, 0.15)],
+    "home_kitchen":    [(20.0, 0.08), (INF, 0.15)],
+    "kitchen_cookware": [(20.0, 0.08), (INF, 0.15)],
+    "grocery_gourmet": [(10.0, 0.05), (INF, 0.15)],
+}
+GB_REFERRAL_MARGINAL_TIERS: dict[str, list] = {
+    "furniture": [(200.0, 0.15), (INF, 0.10)],
+}
+GB_MIN_REFERRAL_FEE = 0.25
+GB_DST_RATE = 0.02                 # Digital Services Tax on referral + FBA fees
 
 FURNITURE_TIER_THRESHOLD_GBP = 200.0
 FURNITURE_TIER_ABOVE_RATE_GB = 0.10
 
-# UK VAT is embedded in the displayed selling price — same structural
-# pattern as India's GST. Standard rate 20%; a few categories zero-rated.
 GB_VAT_RATES: dict[str, float] = {
     "books":            0.00,
-    "grocery_gourmet":  0.00,   # most unprocessed food is zero-rated
-    "baby_products":    0.00,   # children's clothes/footwear are zero-rated; approximated the same way here
+    "grocery_gourmet":  0.00,
+    "baby_products":    0.00,
     "default":          0.20,
 }
 
-# FBA fulfilment fee — Standard size, weight-banded (GBP). Approximate,
-# scaled from Amazon UK's published small-and-light/standard tiers.
+# APPROXIMATE UK FBA card (GBP). Override with your exact fee if you have it.
 GB_FBA_FEES: list[dict] = [
     {"max_weight_g": 150,     "fee": 2.02},
     {"max_weight_g": 400,     "fee": 2.51},
@@ -140,6 +188,11 @@ GB_FBA_FEES: list[dict] = [
     {"max_weight_g": 9000,    "fee": 4.30, "per_kg_above": 0.30},
     {"max_weight_g": 999_999, "fee": 8.30, "per_kg_above": 0.35},
 ]
+GB_FBA_FUEL_SURCHARGE   = 0.015    # since 17 Apr 2026
+GB_LOW_PRICE_LIMIT_GBP  = 20.0     # Low-Price FBA: items up to £20 (from Jan 2026)
+GB_LOW_PRICE_MAX_WEIGHT_G = 400
+GB_LOW_PRICE_DISCOUNT   = 0.40
+GB_LOW_PRICE_FLOOR      = 2.19
 
 GB_SELF_SHIP_RATES: list[dict] = [
     {"max_weight_g": 500,     "fee": 3.80},
@@ -150,17 +203,35 @@ GB_SELF_SHIP_RATES: list[dict] = [
 ]
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# Accessors (names kept for the routes)
+# ══════════════════════════════════════════════════════════════════════════
+
 def get_referral_fees(marketplace: Marketplace) -> dict[str, float]:
     return US_REFERRAL_FEES if marketplace == Marketplace.US else GB_REFERRAL_FEES
 
 
+def get_referral_threshold_tiers(marketplace: Marketplace) -> dict:
+    return US_REFERRAL_THRESHOLD_TIERS if marketplace == Marketplace.US else GB_REFERRAL_THRESHOLD_TIERS
+
+
+def get_referral_marginal_tiers(marketplace: Marketplace) -> dict:
+    return US_REFERRAL_MARGINAL_TIERS if marketplace == Marketplace.US else GB_REFERRAL_MARGINAL_TIERS
+
+
+def get_referral_tiers_json(marketplace: Marketplace) -> dict:
+    """JSON-safe whole-price tiers for the frontend (infinity -> null)."""
+    t = get_referral_threshold_tiers(marketplace)
+    return {k: [[None if m == INF else m, r] for m, r in v] for k, v in t.items()}
+
+
 def get_vat_rates(marketplace: Marketplace) -> dict[str, float]:
-    # US has no VAT/GST-style embedded tax — see services/margin/global_calculator.py
+    # US has no VAT/GST-style embedded tax
     return {} if marketplace == Marketplace.US else GB_VAT_RATES
 
 
-def get_fba_fees(marketplace: Marketplace) -> list[dict]:
-    return US_FBA_FEES if marketplace == Marketplace.US else GB_FBA_FEES
+def get_fba_fees(marketplace: Marketplace) -> list:
+    return US_FBA_LARGE_STANDARD if marketplace == Marketplace.US else GB_FBA_FEES
 
 
 def get_self_ship_rates(marketplace: Marketplace) -> list[dict]:
