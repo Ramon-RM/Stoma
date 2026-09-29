@@ -20,7 +20,7 @@ except Exception:  # package missing -> cache silently disabled
     aioredis = None
 
 PREFIX = "stoma:v1:"          # bump v1 -> v2 to instantly invalidate everything
-_COOLDOWN_SEC = 30            # after an error, skip Redis for this long
+_COOLDOWN_SEC = 30            # after a RETRY also fails, skip Redis for this long
 LOCK_TTL = 120                # must exceed worst-case scrape time (retries)
 WAIT_MAX = 90
 POLL_SEC = 1.0
@@ -44,8 +44,6 @@ def _sanitize_redis_url(raw: str) -> str:
     for token in ("redis-cli", "-u", "--tls"):
         s = s.replace(token, " ")
     s = s.strip()
-    # If somehow multiple tokens separated by spaces remain, take the one that
-    # actually looks like a URL.
     for part in s.split():
         if part.startswith(("redis://", "rediss://", "unix://")):
             return part
@@ -66,17 +64,50 @@ def _get_client():
         _client = aioredis.from_url(
             url,
             decode_responses=True,
-            socket_timeout=1.5,
-            socket_connect_timeout=1.5,
+            socket_timeout=2.0,
+            socket_connect_timeout=2.0,
             health_check_interval=30,
+            retry_on_timeout=True,
         )
     return _client
+
+
+def _reset_client() -> None:
+    """Drops the cached client so the next call reconnects from scratch."""
+    global _client
+    _client = None
 
 
 def _trip(err: Exception) -> None:
     global _disabled_until
     _disabled_until = time.time() + _COOLDOWN_SEC
     logger.warning(f"[redis] error — bypassing Redis for {_COOLDOWN_SEC}s: {err}")
+
+
+async def _run(op_name: str, coro_factory) -> Any:
+    """
+    Runs one Redis operation. Upstash's free tier closes idle connections
+    server-side, so the FIRST command after a gap often fails even though
+    Redis itself is healthy — this retries once with a brand-new connection
+    before treating it as a real outage. Only a failure on the retry trips
+    the cooldown.
+    """
+    r = _get_client()
+    if r is None:
+        return None
+    try:
+        return await coro_factory(r)
+    except Exception as e:
+        logger.info(f"[redis] {op_name} failed, retrying with a fresh connection: {e}")
+        _reset_client()
+        r = _get_client()
+        if r is None:
+            return None
+        try:
+            return await coro_factory(r)
+        except Exception as e2:
+            _trip(e2)
+            return None
 
 
 def make_key(*parts) -> str:
@@ -88,62 +119,46 @@ def _k(key: str) -> str:
 
 
 async def get_json(key: str) -> Optional[Any]:
-    r = _get_client()
-    if r is None:
+    raw = await _run("GET", lambda r: r.get(_k(key)))
+    if raw is None:
         return None
     try:
-        raw = await r.get(_k(key))
-        return json.loads(raw) if raw is not None else None
+        return json.loads(raw)
     except Exception as e:
-        _trip(e)
+        logger.warning(f"[redis] bad JSON in cache for {key}, ignoring: {e}")
         return None
 
 
 async def set_json(key: str, value: Any, ttl: int) -> None:
-    r = _get_client()
-    if r is None:
-        return
-    try:
-        await r.set(_k(key), json.dumps(value, default=str), ex=ttl)
-    except Exception as e:
-        _trip(e)
+    payload = json.dumps(value, default=str)
+    result = await _run("SET", lambda r: r.set(_k(key), payload, ex=ttl))
+    if result:
+        logger.info(f"[redis] SET {key} (ttl={ttl}s)")
 
 
 async def _try_lock(key: str):
     """Returns (proceed, token). If Redis is unavailable we just proceed."""
-    r = _get_client()
-    if r is None:
-        return True, None
     token = uuid.uuid4().hex
-    try:
-        ok = await r.set(_k("lock:" + key), token, nx=True, ex=LOCK_TTL)
-        return bool(ok), token
-    except Exception as e:
-        _trip(e)
-        return True, None
+    ok = await _run("LOCK", lambda r: r.set(_k("lock:" + key), token, nx=True, ex=LOCK_TTL))
+    if ok is None and _get_client() is None:
+        return True, None  # Redis genuinely unavailable -> don't block the request
+    return bool(ok), token
 
 
 async def _lock_exists(key: str) -> bool:
-    r = _get_client()
-    if r is None:
-        return False
-    try:
-        return bool(await r.exists(_k("lock:" + key)))
-    except Exception as e:
-        _trip(e)
-        return False
+    return bool(await _run("LOCK_CHECK", lambda r: r.exists(_k("lock:" + key))))
 
 
 async def _release(key: str, token: Optional[str]) -> None:
-    r = _get_client()
-    if r is None or not token:
+    if not token:
         return
-    try:
+
+    async def _op(r):
         lk = _k("lock:" + key)
         if await r.get(lk) == token:
             await r.delete(lk)
-    except Exception as e:
-        _trip(e)
+
+    await _run("UNLOCK", _op)
 
 
 async def cached_call(
