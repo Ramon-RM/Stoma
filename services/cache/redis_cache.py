@@ -33,6 +33,25 @@ _client = None
 _disabled_until = 0.0
 
 
+def _sanitize_redis_url(raw: str) -> str:
+    """
+    Upstash's dashboard shows a full CLI command (`redis-cli --tls -u redis://...`)
+    right next to the actual URL, and it's an easy copy-paste mistake to grab the
+    whole line. This strips that down to just the URL so a bad paste degrades to
+    "still works" rather than crashing every request.
+    """
+    s = raw.strip()
+    for token in ("redis-cli", "-u", "--tls"):
+        s = s.replace(token, " ")
+    s = s.strip()
+    # If somehow multiple tokens separated by spaces remain, take the one that
+    # actually looks like a URL.
+    for part in s.split():
+        if part.startswith(("redis://", "rediss://", "unix://")):
+            return part
+    return s
+
+
 def _get_client():
     global _client
     if not settings.REDIS_URL or aioredis is None:
@@ -40,8 +59,12 @@ def _get_client():
     if time.time() < _disabled_until:
         return None
     if _client is None:
+        url = _sanitize_redis_url(settings.REDIS_URL)
+        if not url.startswith(("redis://", "rediss://", "unix://")):
+            logger.warning(f"[redis] REDIS_URL doesn't look like a valid URL — cache disabled: {url[:20]}...")
+            return None
         _client = aioredis.from_url(
-            settings.REDIS_URL,
+            url,
             decode_responses=True,
             socket_timeout=1.5,
             socket_connect_timeout=1.5,
