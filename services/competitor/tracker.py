@@ -25,6 +25,8 @@ from models.competitor import (
 )
 from logs.logger import get_logger
 from services.competitor.alert_engine import run_alert_check_for_asin
+from services.scale.listing import record_refresh
+from services.scale.common import latest_snapshot_map, effective_since
 
 logger = get_logger(__name__)
 
@@ -85,6 +87,8 @@ async def add_to_watchlist(user_id: str, plan: str, request: CompetitorAddReques
 
     # Save first snapshot
     _write_snapshot(request.asin, request.platform, product_data)
+    if request.platform == Platform.AMAZON:
+        record_refresh("IN", request.asin, product_data)      # in add_to_watchlist use request.asin / request.platform
 
     # Add to watchlist
     db.table("competitor_watchlist").insert({
@@ -141,6 +145,7 @@ def get_watchlist(user_id: str) -> WatchlistResponse:
 
     # Fetch product titles and images from product_cache
     asins     = [i["asin"] for i in items_raw]
+    snap_map = latest_snapshot_map("IN", asins)
     cache_map = {}
     if asins:
         cache_res = (
@@ -196,6 +201,7 @@ def get_watchlist(user_id: str) -> WatchlistResponse:
             ),
             tracking_since=raw["tracking_since"],
             last_updated=raw["last_updated"],
+            last_snapshot_at=snap_map.get(asin),
         ))
 
     return WatchlistResponse(
@@ -238,7 +244,7 @@ def get_competitor_detail(user_id: str, asin: str, platform: Platform) -> Option
     cache = cache_res.data[0] if cache_res.data else {}
 
     # Get 90 days of snapshots
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+    cutoff = effective_since(wl["tracking_since"], 90)   # chart starts the day THIS user started tracking
     snap_res = (
         db.table("competitor_snapshots")
         .select("scraped_at, price, bsr, rating, review_count, seller_count, in_stock")
@@ -321,6 +327,8 @@ async def refresh_competitor(user_id: str, asin: str, platform: Platform) -> dic
         raise ValueError(f"Scrape failed for {asin}")
 
     _write_snapshot(asin, platform, product_data)
+    if platform == Platform.AMAZON:
+        record_refresh("IN", asin, product_data)
 
     # Update last_known values in watchlist
     db = get_service_client()
@@ -366,23 +374,24 @@ async def _scrape_product(asin: str, platform: Platform) -> Optional[dict]:
 
 
 def _write_snapshot(asin: str, platform: Platform, data: dict) -> None:
-    """Saves a competitor snapshot row."""
+    """Saves a competitor snapshot row. Logs at ERROR so a failed write can never be silent again."""
     try:
         db = get_service_client()
         db.table("competitor_snapshots").insert({
-            "asin":          asin,
-            "platform":      platform.value,
-            "price":         data.get("price", 0),
-            "original_price":data.get("original_price"),
-            "bsr":           data.get("bsr"),
-            "bsr_category":  data.get("bsr_category"),
-            "rating":        data.get("rating", 0),
-            "review_count":  data.get("review_count", 0),
-            "seller_count":  data.get("seller_count", 0),
-            "in_stock":      data.get("in_stock", True),
+            "asin":           asin,
+            "platform":       platform.value,
+            "price":          data.get("price") or 0,
+            "original_price": data.get("original_price"),
+            "bsr":            data.get("bsr"),
+            "bsr_category":   data.get("bsr_category"),
+            "rating":         data.get("rating") or 0,
+            "review_count":   data.get("review_count") or 0,
+            "seller_count":   data.get("seller_count") or 0,   # THE FIX: key exists with value None
+            "in_stock":       data.get("in_stock", True),
+            "price_source":   data.get("price_source"),
         }).execute()
     except Exception as e:
-        logger.warning(f"Snapshot write failed (non-fatal): {e}")
+        logger.error(f"SNAPSHOT WRITE FAILED asin={asin}: {e}")
 
 
 def _write_product_cache(data: dict, platform: Platform) -> None:
@@ -466,6 +475,8 @@ async def refresh_all_tracked_products(max_per_run: int = 100) -> dict:
                 continue
 
             _write_snapshot(asin, platform, product_data)
+            if platform == Platform.AMAZON:
+                record_refresh("IN", asin, product_data)
 
             db.table("competitor_watchlist").update({
                 "last_known_price":        product_data.get("price", 0),

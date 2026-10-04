@@ -174,17 +174,13 @@ def intelligence_preview(
     platform: Platform = Query(default=Platform.AMAZON),
     current_user: dict = Depends(get_current_user),
 ):
-    """
-    Free, instant stats computed from snapshot history already on file —
-    no scrape, no AI call, no credit cost. Pro + Scale only.
-    """
     _require_pro_or_scale(current_user)
-    stats = compute_quick_stats(asin.upper().strip(), platform)
+    asin = asin.upper().strip()
+    from services.scale.common import tracked_row
+    row = tracked_row(current_user["id"], "IN", asin)
+    stats = compute_quick_stats(asin, platform, since=row["tracking_since"] if row else None)
     if not stats:
-        raise HTTPException(
-            status_code=404,
-            detail="Not enough snapshot history yet — check back after the next daily refresh.",
-        )
+        raise HTTPException(status_code=404, detail="Not enough snapshot history yet. Check back after the next daily refresh.")
     return stats
  
  
@@ -221,4 +217,3 @@ async def intelligence_briefing(
         description=f"Attack briefing: {asin}",
     )
     return result
- 

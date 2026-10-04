@@ -34,6 +34,7 @@ from services.scraper.global_amazon_scraper import parse_product_page
 from services.billing.global_credit_manager import check_global_credits, deduct_global_credits
 from logs.logger import get_logger
 from services.competitor.global_alert_engine import run_alert_check_for_asin
+from services.scale.listing import record_refresh
 
 logger = get_logger(__name__)
 
@@ -108,6 +109,7 @@ async def _refresh_one_asin(asin: str, marketplace: Marketplace) -> bool:
         return False
 
     _write_snapshot(asin, marketplace, product)
+    record_refresh(marketplace.value, asin, product)
     _write_product_cache(product, marketplace)
     _update_watchlist_rows(asin, marketplace, product)
     run_alert_check_for_asin(asin, marketplace)     

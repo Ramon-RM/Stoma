@@ -32,6 +32,7 @@ from services.product.sales_estimator import estimate_monthly_sales, estimate_mo
 from services.trending.groq_client import ask_groq_json
 from models.competitor import CompetitorQuickStats, CompetitorBriefingResponse, AttackAction
 from logs.logger import get_logger
+from services.scale.common import parse_ts, normalize_category, effective_since
 
 logger = get_logger(__name__)
 
@@ -41,12 +42,15 @@ SNAPSHOT_WINDOW_DAYS = 30
 
 # ── Free quick stats (pure math, no AI) ─────────────────────────────────────
 
-def compute_quick_stats(asin: str, platform: Platform) -> Optional[CompetitorQuickStats]:
-    snaps = _get_snapshots(asin, platform)
+def compute_quick_stats(asin: str, platform: Platform, since=None) -> Optional[CompetitorQuickStats]:
+    snaps = _get_snapshots(asin, platform, since=since)
     if not snaps:
         return None
 
     oldest, newest = snaps[0], snaps[-1]
+    span_days = max(1, (parse_ts(newest["scraped_at"]) - parse_ts(oldest["scraped_at"])).days)
+    days_tracked = len({parse_ts(s["scraped_at"]).date() for s in snaps})
+    insufficient = len(snaps) < 3 or days_tracked < 3
 
     prices = [s["price"] for s in snaps if s.get("price")]
     price_volatility_pct = 0.0
@@ -58,33 +62,23 @@ def compute_quick_stats(asin: str, platform: Platform) -> Optional[CompetitorQui
     bsr_trend_pct = None
     old_bsr, new_bsr = oldest.get("bsr"), newest.get("bsr")
     if old_bsr and new_bsr and old_bsr > 0:
-        bsr_trend_pct = round(((old_bsr - new_bsr) / old_bsr) * 100, 1)  # positive = improving
+        bsr_trend_pct = round(((old_bsr - new_bsr) / old_bsr) * 100, 1)
 
     stockout_ratio = sum(1 for s in snaps if not s.get("in_stock", True)) / len(snaps)
-
     category = _get_category(asin, platform)
-    latest_bsr = newest.get("bsr")
-    latest_price = newest.get("price") or 0
+    latest_bsr, latest_price = newest.get("bsr"), newest.get("price") or 0
     est_sales = estimate_monthly_sales(latest_bsr, category) if latest_bsr else None
     est_revenue = estimate_monthly_revenue(latest_bsr, latest_price, category) if latest_bsr else None
 
-    vulnerability_score = _score_vulnerability(
-        bsr_trend_pct=bsr_trend_pct,
-        stockout_ratio=stockout_ratio,
-        review_velocity=review_velocity,
-        snapshot_count=len(snaps),
-        price_volatility_pct=price_volatility_pct,
-    )
-
+    score = _score_vulnerability(bsr_trend_pct=bsr_trend_pct, stockout_ratio=stockout_ratio,
+                                 review_velocity=review_velocity, snapshot_count=len(snaps),
+                                 price_volatility_pct=price_volatility_pct)
     return CompetitorQuickStats(
-        asin=asin,
-        estimated_monthly_sales=est_sales,
-        estimated_monthly_revenue=est_revenue,
-        review_velocity=review_velocity,
-        price_volatility_pct=price_volatility_pct,
-        bsr_trend_pct=bsr_trend_pct,
-        vulnerability_score=vulnerability_score,
-        window_days=SNAPSHOT_WINDOW_DAYS,
+        asin=asin, estimated_monthly_sales=est_sales, estimated_monthly_revenue=est_revenue,
+        review_velocity=review_velocity, price_volatility_pct=price_volatility_pct, bsr_trend_pct=bsr_trend_pct,
+        vulnerability_score=0 if insufficient else score,
+        window_days=span_days, snapshots_used=len(snaps), days_tracked=days_tracked,
+        insufficient_history=insufficient,
     )
 
 
@@ -216,16 +210,15 @@ async def _ask_ai_for_briefing(product: dict, stats: CompetitorQuickStats, snaps
 
 # ── Shared data helpers ──────────────────────────────────────────────────
 
-def _get_snapshots(asin: str, platform: Platform, days: int = SNAPSHOT_WINDOW_DAYS) -> list[dict]:
+def _get_snapshots(asin: str, platform: Platform, days: int = SNAPSHOT_WINDOW_DAYS, since=None) -> list[dict]:
     try:
-        db = get_anon_client()
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        db = get_service_client()
         res = (
             db.table("competitor_snapshots")
             .select("scraped_at, price, bsr, rating, review_count, seller_count, in_stock")
             .eq("asin", asin)
             .eq("platform", platform.value)
-            .gte("scraped_at", cutoff)
+            .gte("scraped_at", effective_since(since, days))
             .order("scraped_at", desc=False)
             .execute()
         )
@@ -248,7 +241,7 @@ def _get_category(asin: str, platform: Platform) -> str:
         )
         if res.data:
             row = res.data[0]
-            return row.get("bsr_category") or row.get("category") or "default"
+            return normalize_category(row.get("bsr_category") or row.get("category"))
     except Exception:
         pass
     return "default"

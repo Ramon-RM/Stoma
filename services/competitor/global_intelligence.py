@@ -39,6 +39,7 @@ from config.global_constants import Marketplace, MARKETPLACE_CONFIG
 from services.trending.groq_client import ask_groq_json  # reused, not duplicated — same provider as global_optimizer.py
 from logs.logger import get_logger
 from services.product.global_sales_estimator import estimate_global_monthly_sales, estimate_global_monthly_revenue
+from services.scale.common import parse_ts, effective_since
 
 logger = get_logger(__name__)
 
@@ -343,74 +344,49 @@ def _vulnerability_score(
 
 
 async def get_intelligence_preview(user_id: str, marketplace: Marketplace, asin: str) -> Optional[dict]:
-    """
-    Free, no-AI quick stats for the inline watchlist expand — now computed
-    the same way as India's compute_quick_stats(): oldest-vs-newest
-    snapshot, raw review growth (not a weekly rate), stockout ratio over
-    the whole window rather than just the signals-dict summary.
-    """
-    db = get_anon_client()
-
-    watchlist_res = (
-        db.table("global_competitor_watchlist")
-        .select("id")
-        .eq("user_id", user_id)
-        .eq("asin", asin)
-        .eq("marketplace", marketplace.value)
-        .execute()
-    )
-    if not watchlist_res.data:
+    db = get_service_client()
+    wl = (db.table("global_competitor_watchlist").select("tracking_since")
+          .eq("user_id", user_id).eq("asin", asin).eq("marketplace", marketplace.value).execute().data)
+    if not wl:
         return None
 
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
-    snap_res = (
+    snapshots = (
         db.table("global_competitor_snapshots")
         .select("scraped_at, price, bsr, rating, review_count, in_stock")
-        .eq("asin", asin)
-        .eq("marketplace", marketplace.value)
-        .gte("scraped_at", cutoff)
-        .order("scraped_at", desc=False)
-        .execute()
+        .eq("asin", asin).eq("marketplace", marketplace.value)
+        .gte("scraped_at", effective_since(wl[0]["tracking_since"], GLOBAL_SNAPSHOT_WINDOW_DAYS))
+        .order("scraped_at", desc=False).execute().data or []
     )
-    snapshots = snap_res.data or []
-    if len(snapshots) < 1:
+    if not snapshots:
         return None
 
     oldest, newest = snapshots[0], snapshots[-1]
+    span_days = max(1, (parse_ts(newest["scraped_at"]) - parse_ts(oldest["scraped_at"])).days)
+    days_tracked = len({parse_ts(s["scraped_at"]).date() for s in snapshots})
+    insufficient = len(snapshots) < 3 or days_tracked < 3
 
     price_volatility_pct = _price_volatility_pct(snapshots)
     review_velocity = max((newest.get("review_count") or 0) - (oldest.get("review_count") or 0), 0)
-
     bsr_trend_pct = None
     old_bsr, new_bsr = oldest.get("bsr"), newest.get("bsr")
     if old_bsr and new_bsr and old_bsr > 0:
-        bsr_trend_pct = round(((old_bsr - new_bsr) / old_bsr) * 100, 1)  # positive = improving
-
+        bsr_trend_pct = round(((old_bsr - new_bsr) / old_bsr) * 100, 1)
     stockout_ratio = sum(1 for s in snapshots if not s.get("in_stock", True)) / len(snapshots)
 
-    vulnerability_score = _vulnerability_score(
-        bsr_trend_pct=bsr_trend_pct,
-        stockout_ratio=stockout_ratio,
-        review_velocity=review_velocity,
-        snapshot_count=len(snapshots),
-        price_volatility_pct=price_volatility_pct,
-    )
-
-    latest_bsr = newest.get("bsr")
-    latest_price = newest.get("price") or 0
-    est_sales = estimate_global_monthly_sales(latest_bsr, marketplace) if latest_bsr else None
-    est_revenue = estimate_global_monthly_revenue(latest_bsr, latest_price, marketplace) if latest_bsr else None
-
+    score = _vulnerability_score(bsr_trend_pct=bsr_trend_pct, stockout_ratio=stockout_ratio,
+                                 review_velocity=review_velocity, snapshot_count=len(snapshots),
+                                 price_volatility_pct=price_volatility_pct)
+    latest_bsr, latest_price = newest.get("bsr"), newest.get("price") or 0
     return {
         "asin": asin,
-        "estimated_monthly_sales": est_sales,
-        "estimated_monthly_revenue": est_revenue,
+        "estimated_monthly_sales": estimate_global_monthly_sales(latest_bsr, marketplace) if latest_bsr else None,
+        "estimated_monthly_revenue": estimate_global_monthly_revenue(latest_bsr, latest_price, marketplace) if latest_bsr else None,
         "review_velocity": review_velocity,
         "price_volatility_pct": price_volatility_pct,
         "bsr_trend_pct": bsr_trend_pct,
-        "vulnerability_score": vulnerability_score,
-        "window_days": GLOBAL_SNAPSHOT_WINDOW_DAYS,
+        "vulnerability_score": 0 if insufficient else score,
+        "window_days": span_days,
         "snapshots_used": len(snapshots),
-        "insufficient_history": len(snapshots) < 2,
+        "days_tracked": days_tracked,
+        "insufficient_history": insufficient,
     }
-

@@ -46,6 +46,8 @@ from models.competitor import (
         CompetitorDetailResponse, AlertRule, Alert, AlertType, AlertSeverity,
     )
 from logs.logger import get_logger
+from services.scale.listing import record_refresh
+from services.scale.common import latest_snapshot_map, effective_since
 
 logger = get_logger(__name__)
 
@@ -107,6 +109,7 @@ async def add_to_watchlist(user_id: str, plan: str, marketplace: Marketplace, re
     image_url    = product_data.get("image_url")
 
     _write_snapshot(request.asin, marketplace, product_data)
+    record_refresh(marketplace.value, request.asin, product_data)
 
     db.table("global_competitor_watchlist").insert({
         "user_id":                  user_id,
@@ -162,6 +165,7 @@ def get_watchlist(user_id: str, marketplace: Marketplace) -> WatchlistResponse:
     items_raw = watchlist_res.data or []
 
     asins     = [i["asin"] for i in items_raw]
+    snap_map = latest_snapshot_map(marketplace.value, asins)
     cache_map = {}
     if asins:
         cache_res = (
@@ -217,6 +221,7 @@ def get_watchlist(user_id: str, marketplace: Marketplace) -> WatchlistResponse:
             ),
             tracking_since=raw["tracking_since"],
             last_updated=raw["last_updated"],
+            last_snapshot_at=snap_map.get(asin),
         ))
 
     return WatchlistResponse(
@@ -254,7 +259,7 @@ def get_competitor_detail(user_id: str, marketplace: Marketplace, asin: str) -> 
     )
     cache = cache_res.data[0] if cache_res.data else {}
 
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+    cutoff = effective_since(wl["tracking_since"], 90)
     snap_res = (
         db.table("global_competitor_snapshots")
         .select("scraped_at, price, bsr, rating, review_count, seller_count, in_stock")
@@ -333,6 +338,7 @@ async def refresh_competitor(user_id: str, marketplace: Marketplace, asin: str) 
         raise ValueError(f"Scrape failed for {asin} [{marketplace.value}]")
 
     _write_snapshot(asin, marketplace, product_data)
+    record_refresh(marketplace.value, asin, product_data)
 
     db = get_service_client()
     db.table("global_competitor_watchlist").update({
@@ -385,6 +391,7 @@ def _write_snapshot(asin: str, marketplace: Marketplace, data: dict) -> None:
             "review_count":  data.get("review_count", 0),
             "seller_count":  data.get("seller_count") or 0,
             "in_stock":      data.get("in_stock", True),
+            "price_source":  data.get("price_source"),
         }).execute()
     except Exception as e:
         logger.warning(f"[global] Snapshot write failed (non-fatal): {e}")

@@ -142,6 +142,7 @@ class WatchlistItem(BaseModel):
     # Meta
     tracking_since: datetime
     last_updated: datetime
+    last_snapshot_at: Optional[datetime] = None
 
 
 class CompetitorDetailResponse(BaseModel):
@@ -194,6 +195,9 @@ class CompetitorQuickStats(BaseModel):
     bsr_trend_pct: Optional[float] = None        # positive = improving, negative = declining
     vulnerability_score: int                    # 0-100, higher = more beatable right now
     window_days: int                             # how many days of snapshot history this covers
+    snapshots_used: int = 0
+    days_tracked: int = 0
+    insufficient_history: bool = False
 
 
 class AttackAction(BaseModel):

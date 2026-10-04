@@ -207,12 +207,10 @@ def parse_product_page(html: str, asin: str, marketplace: Marketplace) -> Option
             text = brand_tag.get_text(strip=True)
             product["brand"] = re.sub(r"^(Visit the |Brand: )", "", text).strip()
 
-        price_tag = (
-            soup.find("span", class_="a-price-whole") or
-            soup.find("span", id="priceblock_ourprice") or
-            soup.find("span", id="priceblock_dealprice")
-        )
-        product["price"] = _clean_price(price_tag.get_text() if price_tag else "") or 0.0
+        from services.scraper.listing_extras import parse_main_price, parse_listing_extras
+        _price, _price_src = parse_main_price(soup)
+        product["price"] = _price or 0.0
+        product["price_source"] = _price_src
 
         rating_tag = soup.find("span", class_="a-icon-alt")
         product["rating"] = _clean_rating(rating_tag.get_text() if rating_tag else "") or 0.0
@@ -232,6 +230,7 @@ def parse_product_page(html: str, asin: str, marketplace: Marketplace) -> Option
         product["in_stock"] = _parse_stock(soup)
         product["has_a_plus"] = bool(soup.find("div", id="aplus"))
         product["has_video"] = bool(soup.find("div", id="videoBlock_feature_div"))
+        product.update(parse_listing_extras(soup))
         product["platform_url"] = f"https://www.{domain}/dp/{asin}"
     except Exception as e:
         logger.error(f"[global] Error parsing Amazon product {asin} [{marketplace.value}]: {e}")

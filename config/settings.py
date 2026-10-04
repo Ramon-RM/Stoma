@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     # ── Groq (Trending Intelligence) ──────────────────────────────────────────
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
+
+    # ── Email alerts for Scale trend rules (optional; leave blank to disable) ──
+    RESEND_API_KEY: str = ""
+    ALERT_FROM_EMAIL: str = "AppStoma <alerts@appstoma.site>"
     # ─── Computed helpers ──────────────────────────────────────────────────────
     @property
     def allowed_origins_list(self) -> list[str]:

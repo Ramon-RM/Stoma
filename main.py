@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from config.settings import settings
 from config.database import health_check
-from routes import auth, product_finder, billing, competitor, margin, goldmine, keywords, internal, trending, listing_optimizer, global_product_finder, global_competitor, global_keywords, global_listing_optimizer, global_billing, global_margin
+from routes import auth, product_finder, billing, competitor, margin, goldmine, keywords, internal, trending, listing_optimizer, global_product_finder, global_competitor, global_keywords, global_listing_optimizer, global_billing, global_margin, scale_intel
 from logs.logger import get_logger
 
 logger = get_logger(__name__)
@@ -47,6 +47,7 @@ app.include_router(global_keywords.router)
 app.include_router(global_listing_optimizer.router)
 app.include_router(global_billing.router)
 app.include_router(global_margin.router) 
+app.include_router(scale_intel.router)
 
 @app.get("/health", tags=["system"])
 def health():
@@ -62,4 +63,3 @@ def on_startup():
 @app.on_event("shutdown")
 def on_shutdown():
     logger.info("Stoma API shutting down")
-
