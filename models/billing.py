@@ -48,9 +48,9 @@ class PlanInfo(BaseModel):
             ),
             cls(
                 plan="pro", name="Pro",
-                price_inr=999, monthly_credits=600, tracker_limit=55,
+                price_inr=1299, monthly_credits=550, tracker_limit=55,
                 features=[
-                    "1200 credits/month",
+                    "1100 credits/month",
                     "Track up to 55 products",
                     "Product Finder",
                     "Margin Calculator",

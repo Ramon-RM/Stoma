@@ -37,7 +37,7 @@ class Plan(str, Enum):
 PLAN_PRICE_INR: dict[Plan, int] = {
     Plan.STARTER: 499,
     Plan.GROWTH:  499,
-    Plan.PRO:     999,
+    Plan.PRO:     1299,
     Plan.SCALE:   1999,
 }
 
@@ -45,7 +45,7 @@ PLAN_PRICE_INR: dict[Plan, int] = {
 PLAN_MONTHLY_CREDITS: dict[Plan, int] = {
     Plan.STARTER: 225,
     Plan.GROWTH:  275,
-    Plan.PRO:     600,
+    Plan.PRO:     550,
     Plan.SCALE:   1500,   # effectively unlimited
 }
 
