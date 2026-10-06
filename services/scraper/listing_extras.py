@@ -20,6 +20,7 @@ _PRICE_BOXES = (
 )
 _IMG_ID = re.compile(r"/images/I/([A-Za-z0-9%+\-]+)[._]")
 _BOUGHT = re.compile(r"([\d.,]+)\s*([kKmM]?)\+?\s*bought in past month")
+_LOW_STOCK = re.compile(r"only\s+(\d+)\s+left in stock", re.I)
 
 
 def _to_price(text: str) -> Optional[float]:
@@ -137,6 +138,13 @@ def parse_listing_extras(soup) -> dict:
         except ValueError:
             pass
 
+    low_stock = None
+    av = soup.find(id="availability")
+    if av:
+        lm = _LOW_STOCK.search(av.get_text(" "))
+        if lm:
+            low_stock = int(lm.group(1))
+
     return {
         "image_ids": ids,
         "main_image_id": main_id,
@@ -144,4 +152,5 @@ def parse_listing_extras(soup) -> dict:
         "deal_badge": deal,
         "buybox_seller": seller,
         "bought_past_month": bought,
+        "low_stock": low_stock,            # "Only 3 left in stock" -> 3, otherwise None
     }

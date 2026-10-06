@@ -34,10 +34,10 @@ IMPORTANCE = {
     "title_changed": 4, "coupon_added": 4, "deal_added": 4,
     "coupon_removed": 3, "coupon_changed": 3, "deal_removed": 3, "deal_changed": 3, "bullets_changed": 3,
     "a_plus_added": 3, "a_plus_removed": 3, "video_added": 3, "buybox_changed": 3, "fulfillment_changed": 3,
-    "video_removed": 2, "gallery_changed": 2,
+    "video_removed": 2, "gallery_changed": 2, "low_stock": 4,
 }
 # A price RISE rarely explains a sales jump; an out-of-stock never does (and vice versa).
-UNLIKELY_UP = {"price_rise": 0.4, "out_of_stock": 0.1, "coupon_removed": 0.4, "deal_removed": 0.4}
+UNLIKELY_UP = {"price_rise": 0.4, "out_of_stock": 0.1, "low_stock": 0.3, "coupon_removed": 0.4, "deal_removed": 0.4}
 UNLIKELY_DOWN = {"price_drop": 0.4, "back_in_stock": 0.1, "coupon_added": 0.4, "deal_added": 0.4}
 
 
@@ -216,21 +216,26 @@ async def build_narrative(title: str, metric: str, change: float, drivers: list[
         return _fallback_narrative(title, metric, change, drivers)
 
 
-async def send_email(to: str, subject: str, html: str) -> None:
-    """Optional. Needs RESEND_API_KEY in settings; silently skipped otherwise."""
+async def send_email(to: str, subject: str, html: str) -> bool:
+    """Optional. Needs RESEND_API_KEY in settings. Returns True only if the provider accepted it."""
     try:
         from config.settings import settings
         key = getattr(settings, "RESEND_API_KEY", "")
         if not key or not to:
-            return
+            return False
         import httpx
         async with httpx.AsyncClient(timeout=15) as c:
-            await c.post("https://api.resend.com/emails",
-                         headers={"Authorization": f"Bearer {key}"},
-                         json={"from": getattr(settings, "ALERT_FROM_EMAIL", "AppStoma <alerts@appstoma.site>"),
-                               "to": [to], "subject": subject, "html": html})
+            r = await c.post("https://api.resend.com/emails",
+                             headers={"Authorization": f"Bearer {key}"},
+                             json={"from": getattr(settings, "ALERT_FROM_EMAIL", "AppStoma <alerts@appstoma.site>"),
+                                   "to": [to], "subject": subject, "html": html})
+        if r.status_code >= 300:
+            logger.warning(f"email rejected {r.status_code}: {r.text[:200]}")
+            return False
+        return True
     except Exception as e:
         logger.warning(f"email send failed: {e}")
+        return False
 
 
 # ── DB-backed pieces ─────────────────────────────────────────────────────────

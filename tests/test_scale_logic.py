@@ -30,7 +30,8 @@ from services.scraper.listing_extras import parse_main_price, parse_listing_extr
 from services.scale.common import normalize_category, parse_ts  # noqa: E402
 from services.scale.listing import build_fingerprint, plan_update, diff_offer  # noqa: E402
 from services.scale.rules import evaluate, find_inflection, rank_drivers, ppc_from_days  # noqa: E402
-from services.scale.groups import detect_entrants  # noqa: E402
+from services.scale.groups import detect_entrants, rank_changes  # noqa: E402
+from services.scale.watchtower import build_alert_rows, build_digest, group_of, severity_for, DEFAULTS  # noqa: E402
 
 
 # ── price parsing ────────────────────────────────────────────────────────────
@@ -212,6 +213,95 @@ def test_category_normalizer_maps_amazon_text_to_curve_keys():
 def test_timestamp_parser_handles_short_fractions():
     assert parse_ts("2026-10-02T10:11:12.12345+00:00").microsecond == 123450
     assert parse_ts("2026-10-02T10:11:12Z").tzinfo is not None
+
+
+# ── watchtower ───────────────────────────────────────────────────────────────
+def test_low_stock_event_appears_once_and_ignores_count_changes():
+    last = _product()
+    low = _product(low_stock=3)
+    pend = {"fingerprint": low, "captured_at": "2026-10-01T00:00:00+00:00"}
+    first = plan_update(last, None, low)
+    assert first["events"] == []                                   # needs a second sighting
+    second = plan_update(last, pend, low)
+    assert [e["event_type"] for e in second["events"]] == ["low_stock"]
+    assert "3 left" in second["events"][0]["label"]
+    # 3 -> 2 left is NOT a new change
+    again = plan_update(second["confirmed_fp"], None, _product(low_stock=2))
+    assert again["events"] == [] and again["pending_fp"] is None
+
+
+def _evs():
+    return [
+        {"event_type": "price_drop", "label": "Price dropped 15.0%", "old_value": "999", "new_value": "849",
+         "detail": {"pct": -15.0}},
+        {"event_type": "price_rise", "label": "Price rose 2.5%", "old_value": "100", "new_value": "102.5",
+         "detail": {"pct": 2.5}},
+        {"event_type": "main_image_changed", "label": "Main image replaced", "detail": {},
+         "occurred_at": "2026-09-01T00:00:00+00:00"},
+    ]
+
+
+def test_feed_rows_respect_tracking_date_mute_and_min_price():
+    now = datetime(2026, 10, 3, tzinfo=timezone.utc)
+    st = {**DEFAULTS, "min_price_pct": 5.0}
+    rows = build_alert_rows("u1", "IN", "B0TEST", _evs(), st, "2026-09-20T00:00:00+00:00", now=now)
+    kinds = [r["event_type"] for r in rows]
+    assert kinds == ["price_drop"]                  # 2.5% rise below 5% filter; image change predates tracking
+    assert rows[0]["severity"] == "urgent" and rows[0]["kind"] == "event"
+    muted = build_alert_rows("u1", "IN", "B0TEST", _evs(), {**st, "muted_asins": ["B0TEST"]},
+                             "2026-08-01T00:00:00+00:00", now=now)
+    assert muted == []
+    older = build_alert_rows("u1", "IN", "B0TEST", _evs(), DEFAULTS, "2026-08-01T00:00:00+00:00", now=now)
+    assert {"main_image_changed", "price_drop", "price_rise"} == {r["event_type"] for r in older}
+
+
+def test_severity_and_groups():
+    assert severity_for("out_of_stock") == "urgent"
+    assert severity_for("price_drop", -4) == "warning" and severity_for("price_drop", -12) == "urgent"
+    assert severity_for("gallery_changed") == "info"
+    assert group_of("event", "coupon_added") == "promo" and group_of("rank", None) == "rank"
+    assert group_of("new_entrant", None) == "entrant" and group_of("event", "low_stock") == "stock"
+
+
+def test_digest_escapes_amazon_text_and_groups_by_product():
+    items = [
+        {"asin": "A1", "title": "<script>alert(1)</script> Mat", "message": "Price dropped 15.0%",
+         "old_value": "999", "new_value": "849", "severity": "urgent"},
+        {"asin": "A1", "title": "<script>alert(1)</script> Mat", "message": "Main image replaced",
+         "old_value": None, "new_value": None, "severity": "warning"},
+        {"asin": "B2", "title": "Hose", "message": "Running low: only 3 left in stock",
+         "old_value": None, "new_value": "3", "severity": "warning"},
+    ]
+    subject, body = build_digest(items)
+    assert "3 competitor changes" in subject
+    assert "<script>" not in body and "&lt;script&gt;" in body
+    assert body.count("<ul") == 2                   # one block per product
+    assert "Turn it off" in body                    # manage/opt-out line is always present
+
+
+def test_rank_changes_need_history_and_ignore_small_moves():
+    def day(order, spons=()):
+        return [{"asin": a, "sponsored": a in spons} for a in order]
+    prior = [day(["A", "B", "C", "D", "E", "F", "G", "H"])] * 3
+    assert rank_changes(day(["B", "C", "D", "E", "F", "G", "H", "A"]), prior[:1], ["A"]) == []   # not enough history
+    out = rank_changes(day(["B", "C", "D", "E", "F", "G", "H", "A"]), prior, ["A"])
+    assert out[0]["event_type"] == "rank_drop" and out[0]["from"] == 1 and out[0]["to"] == 8
+    small = rank_changes(day(["B", "A", "C", "D", "E", "F", "G", "H"]), prior, ["A"])
+    assert small == []                                                                           # #1 -> #2 is noise
+    gone = rank_changes(day(["B", "C", "D"]), prior, ["A"])
+    assert gone[0]["to"] is None and gone[0]["severe"]
+    # sponsored slots must not count as organic rank
+    sp = rank_changes(day(["A", "B", "C", "D", "E", "F", "G", "H"], spons={"A"}), prior, ["A"])
+    assert sp and sp[0]["to"] is None
+
+
+def test_rank_gain_and_never_visible_products():
+    def day(order):
+        return [{"asin": a} for a in order]
+    prior = [day(["B", "C", "D", "E", "F", "G", "H", "A"])] * 3
+    up = rank_changes(day(["A", "B", "C", "D", "E", "F", "G", "H"]), prior, ["A"])
+    assert up[0]["event_type"] == "rank_gain" and up[0]["to"] == 1
+    assert rank_changes(day(["B"]), prior, ["ZZZ"]) == []                                       # never seen before
 
 
 if __name__ == "__main__":

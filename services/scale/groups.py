@@ -162,6 +162,44 @@ def detect_entrants(today_results: list[dict], prior_days: list[list[dict]]) -> 
     return [dict(r, position=i + 1) for i, r in enumerate(organic) if r["asin"] not in seen]
 
 
+def _organic_rank(results: list[dict], asin: str) -> Optional[int]:
+    organic = [r["asin"] for r in results if not r.get("sponsored")]
+    return organic.index(asin) + 1 if asin in organic else None
+
+
+def rank_changes(today: list[dict], prior_days: list[list[dict]], members: list[str]) -> list[dict]:
+    """
+    PURE. Organic position of each member today vs the MEDIAN of the last 3 days.
+    Needs >=2 prior days. Search order shifts a little between scrapes, so only
+    big moves count: fell out of top 3, dropped 5+ places, fell off the results,
+    or the same in reverse.
+    """
+    if len(prior_days) < 2:
+        return []
+    out, n_organic = [], len([r for r in today if not r.get("sponsored")])
+    for a in members:
+        seen = sorted(p for p in (_organic_rank(d, a) for d in prior_days[-3:]) if p is not None)
+        if not seen:
+            continue                                   # was never visible: nothing to "drop" from
+        base, now = seen[len(seen) // 2], _organic_rank(today, a)
+        if now is None:
+            out.append({"asin": a, "event_type": "rank_drop", "from": base, "to": None,
+                        "text": f"Fell out of the top {n_organic} results (was #{base})", "severe": True})
+        elif base <= 3 < now:
+            out.append({"asin": a, "event_type": "rank_drop", "from": base, "to": now,
+                        "text": f"Fell out of the top 3: #{base} to #{now}", "severe": True})
+        elif now - base >= 5:
+            out.append({"asin": a, "event_type": "rank_drop", "from": base, "to": now,
+                        "text": f"Dropped from #{base} to #{now}", "severe": False})
+        elif now <= 3 < base:
+            out.append({"asin": a, "event_type": "rank_gain", "from": base, "to": now,
+                        "text": f"Entered the top 3: #{base} to #{now}", "severe": False})
+        elif base - now >= 5:
+            out.append({"asin": a, "event_type": "rank_gain", "from": base, "to": now,
+                        "text": f"Climbed from #{base} to #{now}", "severe": False})
+    return out
+
+
 async def _scrape_results(m: str, keyword: str) -> list[dict]:
     if m == "IN":
         from services.scraper.brightdata_client import scrape_amazon_search
@@ -193,46 +231,62 @@ async def run_serp_for_keyword(m: str, keyword: str) -> dict:
         return {"market": m, "keyword": keyword, "ok": False}
     today = today_utc()
     prior = (db.table("competitor_serp_daily").select("day,results").eq("marketplace", m).eq("keyword", keyword)
-             .gte("day", (today - timedelta(days=14)).isoformat()).lt("day", today.isoformat()).execute().data or [])
-    entrants = detect_entrants(results, [p["results"] for p in prior])
+             .gte("day", (today - timedelta(days=14)).isoformat()).lt("day", today.isoformat())
+             .order("day").execute().data or [])
+    prior_results = [p["results"] for p in prior]
+    entrants = detect_entrants(results, prior_results)
     db.table("competitor_serp_daily").upsert({"marketplace": m, "keyword": keyword, "day": today.isoformat(),
                                               "results": results}, on_conflict="marketplace,keyword,day").execute()
-    created = 0
-    if entrants:
-        groups = (db.table("competitor_groups").select("id,user_id,name").eq("marketplace", m)
-                  .eq("keyword", keyword).execute().data or [])
-        for g in groups:
-            members = {x["asin"] for x in (db.table("competitor_group_members").select("asin")
-                                           .eq("group_id", g["id"]).execute().data or [])}
-            known = {x["asin"] for x in (db.table("competitor_group_entrants").select("asin")
-                                         .eq("group_id", g["id"]).execute().data or [])}
-            for e in entrants:
-                if e["asin"] in members or e["asin"] in known:
-                    continue
-                db.table("competitor_group_entrants").insert({
-                    "group_id": g["id"], "asin": e["asin"], "title": e["title"],
-                    "image_url": e.get("image_url"), "position": e["position"]}).execute()
-                db.table("scale_alerts").insert({
-                    "user_id": g["user_id"], "marketplace": m, "asin": e["asin"], "kind": "new_entrant",
-                    "severity": "info", "message": f"New on page 1 for \"{keyword}\": {e['title'][:80]} (position {e['position']})",
-                    "narrative": f"This listing was not in the top 10 organic results for \"{keyword}\" "
-                                 f"on any of the previous days we checked. Group: {g['name']}.",
-                    "drivers": []}).execute()
-                created += 1
-    return {"market": m, "keyword": keyword, "ok": True, "results": len(results), "new_entrants": created}
+
+    created, rank_alerts = 0, 0
+    groups = (db.table("competitor_groups").select("id,user_id,name").eq("marketplace", m)
+              .eq("keyword", keyword).execute().data or [])
+    for g in groups:
+        members = {x["asin"] for x in (db.table("competitor_group_members").select("asin")
+                                       .eq("group_id", g["id"]).execute().data or [])}
+        known = {x["asin"] for x in (db.table("competitor_group_entrants").select("asin")
+                                     .eq("group_id", g["id"]).execute().data or [])}
+
+        for ch in rank_changes(results, prior_results, sorted(members)):
+            db.table("scale_alerts").insert({
+                "user_id": g["user_id"], "marketplace": m, "asin": ch["asin"], "kind": "rank",
+                "event_type": ch["event_type"], "message": f"{ch['text']} for \"{keyword}\"",
+                "old_value": f"#{ch['from']}", "new_value": f"#{ch['to']}" if ch["to"] else "off page",
+                "severity": "warning" if ch["severe"] else "info", "drivers": [],
+                "narrative": f"Organic position in the first search results for \"{keyword}\" "
+                             f"(group: {g['name']}). Compared with the median of the last 3 days. "
+                             f"Search order can vary a little between checks."}).execute()
+            rank_alerts += 1
+
+        for e in entrants:
+            if e["asin"] in members or e["asin"] in known:
+                continue
+            db.table("competitor_group_entrants").insert({
+                "group_id": g["id"], "asin": e["asin"], "title": e["title"],
+                "image_url": e.get("image_url"), "position": e["position"]}).execute()
+            db.table("scale_alerts").insert({
+                "user_id": g["user_id"], "marketplace": m, "asin": e["asin"], "kind": "new_entrant",
+                "severity": "info", "message": f"New on page 1 for \"{keyword}\": {e['title'][:80]} (position {e['position']})",
+                "narrative": f"This listing was not in the top 10 organic results for \"{keyword}\" "
+                             f"on any of the previous days we checked. Group: {g['name']}.",
+                "drivers": []}).execute()
+            created += 1
+    return {"market": m, "keyword": keyword, "ok": True, "results": len(results),
+            "new_entrants": created, "rank_alerts": rank_alerts}
 
 
 async def run_all_serp() -> dict:
     db = get_service_client()
     rows = db.table("competitor_groups").select("marketplace,keyword").execute().data or []
     pairs = sorted({(r["marketplace"], r["keyword"]) for r in rows if r.get("keyword")})
-    summary = {"keywords": len(pairs), "ok": 0, "failed": 0, "new_entrants": 0}
+    summary = {"keywords": len(pairs), "ok": 0, "failed": 0, "new_entrants": 0, "rank_alerts": 0}
     for m, kw in pairs:
         try:
             res = await run_serp_for_keyword(m, kw)
             if res.get("ok"):
                 summary["ok"] += 1
                 summary["new_entrants"] += res.get("new_entrants", 0)
+                summary["rank_alerts"] += res.get("rank_alerts", 0)
             else:
                 summary["failed"] += 1
         except Exception as e:

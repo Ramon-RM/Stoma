@@ -10,7 +10,7 @@ Each run is logged to internal_job_runs, so "is it running?" has an answer:
 
   POST /internal/refresh-snapshots          India: re-scrape every tracked ASIN   (daily)
   POST /internal/refresh-global-snapshots   US/UK: same                           (every 6h)
-  POST /internal/scale-nightly              search jobs + trend rules + alerts    (daily, ~1h AFTER the refreshes)
+  POST /internal/scale-nightly              keyword searches + rank alerts + trend rules + morning digests    (daily, ~1h AFTER the refreshes)
   POST /internal/scale-backfill             one-off: build daily metrics from existing snapshots
 """
 import asyncio
@@ -26,6 +26,7 @@ from services.scale.common import MARKETS, log_job_run, utcnow
 from services.scale.groups import run_all_serp
 from services.scale.listing import backfill_daily_metrics
 from services.scale.rules import run_all_rules
+from services.scale.watchtower import send_digests
 from workers.global_bestseller_refresh import run_global_bestseller_refresh
 
 logger = get_logger(__name__)
@@ -82,7 +83,8 @@ async def scale_nightly(x_internal_secret: Optional[str] = Header(default=None))
     async def job():
         serp = await run_all_serp()
         rules = await run_all_rules()
-        return {"serp": serp, "rules": rules}
+        digests = await send_digests()          # morning email for users who turned it on
+        return {"serp": serp, "rules": rules, "digests": digests}
 
     return _launch("scale_nightly", job)
 

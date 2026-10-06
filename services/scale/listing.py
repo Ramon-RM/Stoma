@@ -27,7 +27,7 @@ from services.scale.common import (MARKETS, estimate_sales, parse_ts, q_for, tod
 logger = get_logger(__name__)
 
 CONTENT_KEYS = ("title", "bullets", "image_ids", "main_image_id", "has_a_plus",
-                "has_video", "buybox_seller", "fba", "in_stock")
+                "has_video", "buybox_seller", "fba", "in_stock", "low_stock")
 OFFER_KEYS = ("price", "coupon", "deal")
 PRICE_EVENT_PCT = 2.0
 
@@ -50,6 +50,7 @@ def build_fingerprint(product: dict) -> dict:
         "buybox_seller": _norm(product.get("buybox_seller")) or None,
         "fba": bool(product.get("fulfilled_by_platform")),
         "in_stock": bool(product.get("in_stock", True)),
+        "low_stock": product.get("low_stock") or None,
         "price": round(float(price), 2) if price else None,
         "coupon": _norm(product.get("coupon_text")) or None,
         "deal": _norm(product.get("deal_badge")) or None,
@@ -59,6 +60,7 @@ def build_fingerprint(product: dict) -> dict:
 def content_key(fp: dict) -> str:
     d = {k: fp.get(k) for k in CONTENT_KEYS}
     d["image_ids"] = sorted(d.get("image_ids") or [])
+    d["low_stock"] = bool(d.get("low_stock"))        # 5 -> 4 left must not look like a new change
     return json.dumps(d, sort_keys=True, default=str)
 
 
@@ -123,6 +125,8 @@ def diff_content(old: dict, new: dict, when: Optional[str] = None) -> list[dict]
         ev.append(_ev("out_of_stock", "Went out of stock"))
     elif not old.get("in_stock") and new.get("in_stock"):
         ev.append(_ev("back_in_stock", "Back in stock"))
+    if new.get("in_stock") and not old.get("low_stock") and new.get("low_stock"):
+        ev.append(_ev("low_stock", f"Running low: only {new['low_stock']} left in stock", None, new["low_stock"]))
     if when:
         for e in ev:
             e["occurred_at"] = when
@@ -248,6 +252,9 @@ def record_refresh(m: str, asin: str, product: Optional[dict]) -> None:
         events = process_listing(m, asin, product)
         upsert_daily_metrics(m, asin, product)
         _write_events(m, asin, events)
+        if events:                                   # tell every Scale user tracking this ASIN
+            from services.scale.watchtower import fan_out_events
+            fan_out_events(m, asin, events)
     except Exception as e:
         logger.error(f"[scale] record_refresh failed {m}/{asin}: {e}")
 

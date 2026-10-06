@@ -5,6 +5,9 @@ Scale-plan competitor intelligence. One router for India, US and UK:
 every route takes ?marketplace=IN|US|GB.
 
   GET    /scale/status                          plan check (never 403)
+  GET    /scale/teaser                          counts of changes spotted (ANY plan, no details)
+  GET    /scale/feed                            Watchtower feed: what changed overnight
+  GET/PUT /scale/watchtower/settings            email digest, which change types, min price move, muted products
   GET    /scale/asin/{asin}/timeline            listing events + daily metrics since YOUR tracking date
   GET    /scale/rules      POST /scale/rules    trend alert rules (+ live evaluation)
   DELETE /scale/rules/{id} PATCH /scale/rules/{id}
@@ -32,6 +35,7 @@ except ImportError:
 from services.auth.global_dependencies import get_current_global_user
 from services.scale import groups as G
 from services.scale import rules as R
+from services.scale import watchtower as W
 from services.scale.common import parse_ts, tracked_row
 
 logger = get_logger(__name__)
@@ -59,6 +63,39 @@ async def scale_user(marketplace: Marketplace = Query(...), credentials=Depends(
 async def status(marketplace: Marketplace = Query(...), credentials=Depends(bearer_scheme)):
     user = await _load_user(marketplace, credentials)
     return {"marketplace": marketplace.value, "plan": user.get("plan"), "is_scale": user.get("plan") == "scale"}
+
+
+# ── watchtower ───────────────────────────────────────────────────────────────
+@router.get("/teaser")
+async def teaser(marketplace: Marketplace = Query(...), credentials=Depends(bearer_scheme)):
+    """Any plan. Real counts only (never what changed), so Growth/Pro users can see what they are missing."""
+    user = await _load_user(marketplace, credentials)
+    return W.teaser(user["id"], marketplace.value)
+
+
+@router.get("/feed")
+def get_feed(days: int = Query(14, ge=1, le=60), asin: Optional[str] = None, user: dict = Depends(scale_user)):
+    return W.get_feed(user["id"], user["market"], days=days, asin=asin)
+
+
+class SettingsIn(BaseModel):
+    email_mode: str = "off"
+    email_groups: list[str] = []
+    min_price_pct: float = Field(2.0, ge=0.5, le=50)
+    muted_asins: list[str] = []
+
+
+@router.get("/watchtower/settings")
+def get_wt_settings(user: dict = Depends(scale_user)):
+    return {"settings": W.get_settings(user["id"], user["market"]), "groups": W.GROUP_LABELS}
+
+
+@router.put("/watchtower/settings")
+def put_wt_settings(body: SettingsIn, user: dict = Depends(scale_user)):
+    try:
+        return {"settings": W.save_settings(user["id"], user["market"], body.model_dump()), "groups": W.GROUP_LABELS}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 # ── timeline ─────────────────────────────────────────────────────────────────
