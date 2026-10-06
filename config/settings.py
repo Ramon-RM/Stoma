@@ -94,6 +94,7 @@ class Settings(BaseSettings):
     # ── Email alerts for Scale trend rules (optional; leave blank to disable) ──
     RESEND_API_KEY: str = ""
     ALERT_FROM_EMAIL: str = "AppStoma <alerts@appstoma.site>"
+    
     # ─── Computed helpers ──────────────────────────────────────────────────────
     @property
     def allowed_origins_list(self) -> list[str]:
