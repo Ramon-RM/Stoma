@@ -36,6 +36,7 @@ from services.auth.global_dependencies import get_current_global_user
 from services.scale import groups as G
 from services.scale import rules as R
 from services.scale import watchtower as W
+from services.scale.billing import cost_summary
 from services.scale.common import parse_ts, tracked_row
 
 logger = get_logger(__name__)
@@ -71,6 +72,13 @@ async def teaser(marketplace: Marketplace = Query(...), credentials=Depends(bear
     """Any plan. Real counts only (never what changed), so Growth/Pro users can see what they are missing."""
     user = await _load_user(marketplace, credentials)
     return W.teaser(user["id"], marketplace.value)
+
+
+@router.get("/cost")
+async def tracking_cost(marketplace: Marketplace = Query(...), credentials=Depends(bearer_scheme)):
+    """Any plan. What daily tracking costs this user, how long their credits last, and whether today's update is paused."""
+    user = await _load_user(marketplace, credentials)
+    return cost_summary(user["id"], marketplace.value, int(user.get("credits") or 0))
 
 
 @router.get("/feed")

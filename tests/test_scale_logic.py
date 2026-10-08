@@ -31,6 +31,7 @@ from services.scale.common import normalize_category, parse_ts  # noqa: E402
 from services.scale.listing import build_fingerprint, plan_update, diff_offer  # noqa: E402
 from services.scale.rules import evaluate, find_inflection, rank_drivers, ppc_from_days  # noqa: E402
 from services.scale.groups import detect_entrants, rank_changes  # noqa: E402
+from services.scale.billing import daily_charge, monthly_projection, blocked_users, billing_enabled  # noqa: E402
 from services.scale.watchtower import build_alert_rows, build_digest, group_of, severity_for, DEFAULTS  # noqa: E402
 
 
@@ -302,6 +303,38 @@ def test_rank_gain_and_never_visible_products():
     up = rank_changes(day(["A", "B", "C", "D", "E", "F", "G", "H"]), prior, ["A"])
     assert up[0]["event_type"] == "rank_gain" and up[0]["to"] == 1
     assert rank_changes(day(["B"]), prior, ["ZZZ"]) == []                                       # never seen before
+
+
+# ── billing ──────────────────────────────────────────────────────────────────
+def test_daily_charge_rounds_up_once_per_user_and_is_float_safe():
+    assert daily_charge(0) == 0
+    assert daily_charge(1, rate=0.6) == 1            # a single product is never free
+    assert daily_charge(3, rate=0.6) == 2            # 1.8 -> 2
+    assert daily_charge(20, rate=0.6) == 12
+    assert daily_charge(10, rate=0.7) == 7           # 7.000000000000001 must NOT become 8
+    assert daily_charge(90, 5, rate=0.6, g_rate=1) == 59
+
+
+def test_full_slots_fit_every_plan_allowance_without_being_trivial():
+    """The point of the schedule: a fully used plan should consume most of the month's credits,
+    but never overrun them from tracking alone."""
+    plans = {"growth": (20, 0, 550), "pro": (55, 0, 1100), "scale": (90, 5, 3000)}
+    for name, (slots, groups, credits) in plans.items():
+        used = monthly_projection(slots, groups, rate=0.6, g_rate=1)
+        assert 0.5 * credits <= used <= 0.95 * credits, (name, used, credits)
+    assert monthly_projection(55, 0, rate=1.0) > 1100          # the OLD 1 credit/day rate overran Pro
+
+
+def test_billing_is_off_and_blocks_nobody_by_default():
+    assert billing_enabled() is False and billing_enabled("IN") is False
+    assert blocked_users("IN") == set() and blocked_users("US") == set()
+
+
+def test_billing_does_nothing_when_off():
+    import asyncio
+    from services.scale.billing import run_daily_billing
+    res = asyncio.run(run_daily_billing())
+    assert res["enabled"] is False                  # no database touched, nobody charged
 
 
 if __name__ == "__main__":

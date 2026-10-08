@@ -276,9 +276,12 @@ async def run_serp_for_keyword(m: str, keyword: str) -> dict:
 
 
 async def run_all_serp() -> dict:
+    from services.scale.billing import blocked_users
     db = get_service_client()
-    rows = db.table("competitor_groups").select("marketplace,keyword").execute().data or []
-    pairs = sorted({(r["marketplace"], r["keyword"]) for r in rows if r.get("keyword")})
+    rows = db.table("competitor_groups").select("marketplace,keyword,user_id").execute().data or []
+    blocked = {m: blocked_users(m) for m in {r["marketplace"] for r in rows}}
+    pairs = sorted({(r["marketplace"], r["keyword"]) for r in rows
+                    if r.get("keyword") and r["user_id"] not in blocked.get(r["marketplace"], set())})
     summary = {"keywords": len(pairs), "ok": 0, "failed": 0, "new_entrants": 0, "rank_alerts": 0}
     for m, kw in pairs:
         try:
