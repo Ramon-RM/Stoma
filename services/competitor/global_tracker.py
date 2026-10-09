@@ -1,39 +1,21 @@
 """
 services/competitor/global_tracker.py
 ------------------------------------------------------------------------------
-NEW FILE. services/competitor/tracker.py is not touched — India's
-Competitor Tracker is completely unaffected.
-
 Marketplace-aware counterpart to your India tracker.py. Same functions,
 same behavior contract, reading/writing global_competitor_watchlist and
 global_competitor_snapshots instead of competitor_watchlist and
 competitor_snapshots.
 
-KNOWN GAP — READ BEFORE RELYING ON ALERTS:
-Your Supabase schema (032_global_marketplace_foundation.sql) never
-created a `global_alerts` table — only global_competitor_watchlist and
-global_competitor_snapshots exist. India's `alerts` table has no global
-counterpart yet. get_competitor_detail() below therefore always returns
-an empty `alerts` list rather than crashing on a missing table — this is
-a deliberate degrade, not a bug. To actually get alerts firing for
-US/UK users you still need:
-  1. A `global_alerts` table (same shape as India's `alerts`, plus a
-     `marketplace` column).
-  2. A `services/competitor/global_alert_engine.py` (mirrors
-     alert_engine.py) called from the (not-yet-built)
-     workers/global_bestseller_refresh.py.
-Until then, watchlist tracking and snapshot history work fully — only
-the alert layer is stubbed.
-
 Functions (same names/shapes as tracker.py, + marketplace param):
-  add_to_watchlist(user_id, marketplace, request)
+  add_to_watchlist(user_id, plan, marketplace, request)
   get_watchlist(user_id, marketplace)
   get_competitor_detail(user_id, marketplace, asin)
   remove_from_watchlist(user_id, marketplace, asin)
   refresh_competitor(user_id, marketplace, asin)
-  mark_alerts_read(user_id, marketplace, asin)   -- no-op until global_alerts exists
+  mark_alerts_read(user_id, marketplace, asin)
 """
 
+import asyncio
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from config.database import get_anon_client, get_service_client
@@ -59,10 +41,7 @@ async def add_to_watchlist(user_id: str, plan: str, marketplace: Marketplace, re
     watchlist is full for the user's plan or the ASIN is already tracked
     on this marketplace.
 
-    Tracker limits are shared with India's PLAN_TRACKER_LIMIT by design —
-    same plan names (growth/pro/scale), same limits. If you want global
-    limits to diverge from India's later, that's a one-line change here,
-    not a schema change.
+    Tracker limits are shared with India's PLAN_TRACKER_LIMIT by design.
     """
     db = get_service_client()
 
@@ -147,8 +126,7 @@ async def add_to_watchlist(user_id: str, plan: str, marketplace: Marketplace, re
 def get_watchlist(user_id: str, marketplace: Marketplace) -> WatchlistResponse:
     """
     Returns all tracked ASINs for a user ON THIS MARKETPLACE, with latest
-    snapshot data. `unread_alerts` is always 0 until global_alerts exists
-    (see module docstring) — not a bug, just an honest placeholder.
+    snapshot data and unread alert counts.
     """
     db    = get_anon_client()
     plan  = _get_user_plan(user_id)
@@ -199,7 +177,7 @@ def get_watchlist(user_id: str, marketplace: Marketplace) -> WatchlistResponse:
 
         items.append(WatchlistItem(
             asin=asin,
-            platform="amazon",   # global marketplaces are Amazon-only, same convention as models/product.py Platform enum default
+            platform="amazon",   # global marketplaces are Amazon-only
             title=cache.get("title", asin),
             brand=cache.get("brand"),
             image_url=cache.get("image_url"),
@@ -364,8 +342,6 @@ def mark_alerts_read(user_id: str, marketplace: Marketplace, asin: str) -> None:
         db = get_service_client()
         db.table("global_alerts").update({"is_read": True}) \
             .eq("user_id", user_id).eq("asin", asin).eq("marketplace", marketplace.value).execute()
- 
-
 
 
 # ── Internal helpers ───────────────────────────────────────────────────────
@@ -374,7 +350,7 @@ async def _scrape_product(asin: str, marketplace: Marketplace) -> Optional[dict]
     html = await scrape_global_amazon_product(asin, marketplace)
     if not html:
         return None
-    return parse_product_page(html, asin, marketplace)
+    return await asyncio.to_thread(parse_product_page, html, asin, marketplace)  # global
 
 
 def _write_snapshot(asin: str, marketplace: Marketplace, data: dict) -> None:
@@ -428,11 +404,7 @@ def _write_product_cache(data: dict, marketplace: Marketplace) -> None:
 def _get_user_plan(user_id: str) -> str:
     """
     Reads the user's GLOBAL plan (from global_accounts), not their India
-    plan. Falls back to 'growth' (the cheapest global tier) rather than
-    India's 'starter', since 'starter' isn't a valid global plan value —
-    require_global_plan() in global_dependencies.py should already have
-    blocked users with no global plan before this is ever called, so this
-    fallback is a last-resort safety net, not the expected path.
+    plan. Falls back to 'growth' as a last-resort safety net.
     """
     try:
         db  = get_anon_client()

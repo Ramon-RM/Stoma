@@ -91,24 +91,25 @@ def asin_meta(m: str, asins) -> dict:
 
 
 def latest_snapshot_map(m: str, asins) -> dict:
-    """asin -> ISO time of its newest REAL snapshot. Used for the 'Updated X ago' badge, which must
-    come from snapshots, not from the watchlist row (that row is updated even when the snapshot
-    insert silently fails). One query for fresh products, then one tiny lookup per STALE product so
-    the badge can say '9d ago' instead of 'no data'."""
+    """asin -> ISO time of its newest REAL snapshot, using two queries at most
+    (fresh products from the last 4 days, then one query for any still missing over 90 days)."""
     asins = list(asins)
     if not asins:
         return {}
     out: dict = {}
-    since = (utcnow() - timedelta(days=4)).isoformat()
     try:
         rows = (q_for("snap", m, "asin,scraped_at").in_("asin", asins)
-                .gte("scraped_at", since).order("scraped_at", desc=True).limit(3000).execute().data or [])
+                .gte("scraped_at", (utcnow() - timedelta(days=4)).isoformat())
+                .order("scraped_at", desc=True).limit(1000).execute().data or [])
         for r in rows:
             out.setdefault(r["asin"], r["scraped_at"])
-        for a in [a for a in asins if a not in out][:100]:
-            one = q_for("snap", m, "scraped_at").eq("asin", a).order("scraped_at", desc=True).limit(1).execute().data
-            if one:
-                out[a] = one[0]["scraped_at"]
+        missing = [a for a in asins if a not in out]
+        if missing:
+            rows = (q_for("snap", m, "asin,scraped_at").in_("asin", missing)
+                    .gte("scraped_at", (utcnow() - timedelta(days=90)).isoformat())
+                    .order("scraped_at", desc=True).limit(1000).execute().data or [])
+            for r in rows:
+                out.setdefault(r["asin"], r["scraped_at"])
     except Exception as e:
         logger.warning(f"latest_snapshot_map failed: {e}")
     return out

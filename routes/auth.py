@@ -11,14 +11,13 @@ Endpoints:
   POST /auth/refresh  → new access token from refresh token
   GET  /auth/me       → current user profile
 
-NOTE: db.auth.* calls (sign_up, sign_in_with_password) stay on the anon client —
-that's the correct client for actual credential verification. Reads of profiles/
-credits tables use get_service_client(), for the same RLS reason documented in
-services/auth/dependencies.py.
+NOTE: sign_up / sign_in_with_password use a fresh get_auth_client() per call so one
+user's session can never leak into other requests. Reads of profiles/credits use
+get_service_client().
 """
 
 from fastapi import APIRouter, HTTPException, status, Depends
-from config.database import get_anon_client, get_service_client
+from config.database import get_auth_client, get_service_client
 from services.auth.jwt_handler import create_access_token, create_refresh_token, verify_refresh_token
 from services.auth.dependencies import get_current_user
 from models.user import UserSignup, UserLogin, TokenResponse, TokenRefresh, UserResponse
@@ -37,7 +36,7 @@ async def signup(body: UserSignup):
     which creates the profiles + credits rows.
     Returns JWT tokens immediately — no email verification required for MVP.
     """
-    db = get_anon_client()
+    db = get_auth_client()
     try:
         res = db.auth.sign_up({
             "email":    body.email,
@@ -81,7 +80,7 @@ async def login(body: UserLogin):
     Authenticates with Supabase, returns JWT tokens.
     Supabase verifies email + password — we never see the password.
     """
-    auth_db = get_anon_client()
+    auth_db = get_auth_client()
     try:
         res = auth_db.auth.sign_in_with_password({
             "email":    body.email,
@@ -151,6 +150,7 @@ async def refresh_token(body: TokenRefresh):
     """
     Issues a new access token from a valid refresh token.
     Call this when the frontend gets a 401 — transparent re-auth.
+    A database hiccup returns 503 (retry), only a bad token / missing user returns 401.
     """
     user_id = verify_refresh_token(body.refresh_token)
     if not user_id:
@@ -161,25 +161,15 @@ async def refresh_token(body: TokenRefresh):
 
     db = get_service_client()
     try:
-        profile_res = (
-            db.table("profiles")
-            .select("email, plan, full_name, created_at")
-            .eq("id", user_id)
-            .single()
-            .execute()
-        )
-        credit_res = (
-            db.table("credits")
-            .select("balance")
-            .eq("user_id", user_id)
-            .single()
-            .execute()
-        )
+        p = db.table("profiles").select("email, plan, full_name, created_at").eq("id", user_id).limit(1).execute().data
+        c = db.table("credits").select("balance").eq("user_id", user_id).limit(1).execute().data
     except Exception:
+        raise HTTPException(status_code=503, detail="Temporary server problem. Please retry.")
+    if not p:
         raise HTTPException(status_code=401, detail="User not found.")
-
-    profile = profile_res.data or {}
-    email   = profile.get("email", "")
+    profile = p[0]
+    email = profile.get("email", "")
+    credit_res_data = c[0] if c else None
 
     return TokenResponse(
         access_token=create_access_token(user_id, email),
@@ -189,7 +179,7 @@ async def refresh_token(body: TokenRefresh):
             email=email,
             full_name=profile.get("full_name"),
             plan=profile.get("plan", "starter"),
-            credits=credit_res.data.get("balance", 0) if credit_res.data else 0,
+            credits=credit_res_data.get("balance", 0) if credit_res_data else 0,
             created_at=profile.get("created_at", datetime.utcnow().isoformat()),
         )
     )

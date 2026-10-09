@@ -6,6 +6,7 @@ every route takes ?marketplace=IN|US|GB.
 
   GET    /scale/status                          plan check (never 403)
   GET    /scale/teaser                          counts of changes spotted (ANY plan, no details)
+  GET    /scale/cost                            daily tracking cost summary (ANY plan)
   GET    /scale/feed                            Watchtower feed: what changed overnight
   GET/PUT /scale/watchtower/settings            email digest, which change types, min price move, muted products
   GET    /scale/asin/{asin}/timeline            listing events + daily metrics since YOUR tracking date
@@ -23,6 +24,7 @@ from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from config.database import get_service_client
@@ -71,14 +73,24 @@ async def status(marketplace: Marketplace = Query(...), credentials=Depends(bear
 async def teaser(marketplace: Marketplace = Query(...), credentials=Depends(bearer_scheme)):
     """Any plan. Real counts only (never what changed), so Growth/Pro users can see what they are missing."""
     user = await _load_user(marketplace, credentials)
-    return W.teaser(user["id"], marketplace.value)
+    try:
+        return await run_in_threadpool(W.teaser, user["id"], marketplace.value)
+    except Exception as e:
+        logger.error(f"[scale] teaser failed: {e}")
+        return {"changes_7d": 0, "products_affected": 0, "by_group": {}}
 
 
 @router.get("/cost")
 async def tracking_cost(marketplace: Marketplace = Query(...), credentials=Depends(bearer_scheme)):
     """Any plan. What daily tracking costs this user, how long their credits last, and whether today's update is paused."""
     user = await _load_user(marketplace, credentials)
-    return cost_summary(user["id"], marketplace.value, int(user.get("credits") or 0))
+    try:
+        return await run_in_threadpool(cost_summary, user["id"], marketplace.value, int(user.get("credits") or 0))
+    except Exception as e:
+        logger.error(f"[scale] cost failed: {e}")
+        return {"billing_enabled": False, "products": 0, "keyword_groups": 0, "per_day": 0,
+                "per_month": 0, "balance": int(user.get("credits") or 0), "days_left": None,
+                "status_today": None, "rate": 0}
 
 
 @router.get("/feed")

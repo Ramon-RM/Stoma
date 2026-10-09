@@ -1,25 +1,11 @@
 """
 config/database.py
 ------------------
-Supabase client setup for Stoma backend (It's important).
+Supabase client setup for Stoma backend.
 
-Two clients:
-  - anon_client   → uses SUPABASE_ANON_KEY.  For operations scoped to the
-                    logged-in user (RLS enforced). Used in most routes.
-  - service_client → uses SUPABASE_SERVICE_ROLE_KEY. Bypasses RLS.
-                    ONLY used in workers, webhooks, admin ops. Never expose
-                    this key to the frontend.
-
-Usage:
-    from config.database import get_anon_client, get_service_client
-
-    # inside a route (user-scoped)
-    db = get_anon_client()
-    result = db.table("products").select("*").eq("user_id", user_id).execute()
-
-    # inside a worker / webhook
-    db = get_service_client()
-    db.table("credits").update({"balance": 500}).eq("user_id", uid).execute()
+  - get_auth_client()    fresh client per call. ONLY for sign_up / sign_in_with_password.
+  - get_service_client() cached, service role. Used for all data reads/writes.
+  - get_anon_client()    kept for compatibility; returns the service client.
 """
 
 from supabase import create_client, Client
@@ -27,47 +13,39 @@ from functools import lru_cache
 from config.settings import settings
 
 
-@lru_cache(maxsize=1)
-def get_anon_client() -> Client:
-    """
-    Returns a cached Supabase client using the anon (public) key.
-    Row Level Security is active — users only see their own data.
-    Safe to use in all API routes.
-    """
-    return create_client(
-        supabase_url=settings.SUPABASE_URL,
-        supabase_key=settings.SUPABASE_ANON_KEY,
-    )
+def _opts():
+    try:
+        from supabase.lib.client_options import ClientOptions
+        return ClientOptions(auto_refresh_token=False, persist_session=False)
+    except Exception:
+        return None
+
+
+def get_auth_client() -> Client:
+    """Fresh client per call. ONLY for sign_up / sign_in_with_password. Never cached,
+    so one user's session can never leak into other requests."""
+    return create_client(settings.SUPABASE_URL, settings.SUPABASE_ANON_KEY, options=_opts())
 
 
 @lru_cache(maxsize=1)
 def get_service_client() -> Client:
-    """
-    Returns a cached Supabase client using the service role key.
-    Bypasses Row Level Security completely.
-    Use ONLY in:
-      - Razorpay webhook (credit top-up after payment)
-      - Cron workers (BSR refresh, alert checker)
-      - Admin operations
-    NEVER pass this client to user-facing routes.
-    """
-    return create_client(
-        supabase_url=settings.SUPABASE_URL,
-        supabase_key=settings.SUPABASE_SERVICE_ROLE_KEY,
-    )
+    return create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY, options=_opts())
+
+
+def get_anon_client() -> Client:
+    # Every query in this codebase already filters by user_id (or reads shared caches),
+    # so data reads go through the service client. Never sign a user in on this client.
+    return get_service_client()
 
 
 def health_check() -> dict:
     """
     Verifies the Supabase connection is alive.
     Called by GET /health on app startup.
-    Returns a dict so the health route can include it in its JSON response.
     """
     try:
         client = get_anon_client()
-        # Lightest possible query — just checks connectivity, returns nothing
         client.table("health_check").select("id").limit(1).execute()
         return {"supabase": "ok"}
     except Exception as e:
-        # Don't crash the health endpoint — return the error string
         return {"supabase": "error", "detail": str(e)}

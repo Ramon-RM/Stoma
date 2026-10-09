@@ -1,28 +1,34 @@
 """
 services/auth/global_dependencies.py
 ------------------------------------------------------------------------------
-NEW FILE. services/auth/dependencies.py is not touched — India's
-get_current_user is completely unaffected.
+Same JWT verification as get_current_user, but looks up global_accounts +
+global_credits instead of profiles/credits.
 
-Same JWT verification as your existing get_current_user (reuses
-verify_access_token by import, not duplicated), but looks up
-global_accounts + global_credits instead of profiles/credits.
-
-A user with NO global_accounts row gets plan=None back — that's the "no
-active global plan" state (the global equivalent of India's "starter").
-This does NOT raise an error by itself: being logged in with no global
-plan yet is a completely valid, expected state (e.g. right after signup,
-before their first Paddle payment). Routes decide what to do with that —
-call require_global_plan() below wherever a route needs to reject it,
-the same way your existing Scale-only/Pro-only route gates already work.
+A user with NO global_accounts row gets plan=None back — the "no active global
+plan" state. A transient database error is NOT treated as "no plan": it retries
+3 times and then returns 503. Only an empty result means "no plan".
 """
 
+import asyncio
+
 from fastapi import Depends, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from config.database import get_service_client
 from services.auth.jwt_handler import verify_access_token
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def _load_global_sync(user_id: str):
+    """Returns (account_row_or_None, balance)."""
+    db = get_service_client()
+    acc = (db.table("global_accounts").select("marketplace, plan, billing_cycle")
+           .eq("user_id", user_id).limit(1).execute().data)
+    if not acc:
+        return None, 0
+    c = db.table("global_credits").select("balance").eq("user_id", user_id).limit(1).execute().data
+    return acc[0], (c[0].get("balance", 0) if c else 0)
 
 
 async def get_current_global_user(
@@ -33,9 +39,8 @@ async def get_current_global_user(
     marketplace/plan/billing_cycle are None and credits is 0 when the
     user has no global_accounts row yet.
 
-    Raises 401 only if the token itself is missing/invalid/expired —
-    same as your existing get_current_user. A missing global_accounts
-    row is expected and handled below, not treated as an auth failure.
+    Raises 401 only if the token itself is missing/invalid/expired.
+    Raises 503 if the database cannot be reached after 3 tries.
     """
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -53,37 +58,17 @@ async def get_current_global_user(
     user_id: str = payload.get("sub")
     email: str   = payload.get("email", "")
 
-    db = get_service_client()
-
-    # Supabase's .single() raises when zero rows match — that's the
-    # NORMAL case for a user with no global plan yet, so it's caught
-    # and treated as "no plan" rather than re-raised as an auth error.
-    account = None
-    try:
-        account_res = (
-            db.table("global_accounts")
-            .select("marketplace, plan, billing_cycle")
-            .eq("user_id", user_id)
-            .single()
-            .execute()
-        )
-        account = account_res.data
-    except Exception:
-        account = None
-
-    credits = 0
-    if account:
+    account, credits, last = None, 0, None
+    for attempt in range(3):
         try:
-            credit_res = (
-                db.table("global_credits")
-                .select("balance")
-                .eq("user_id", user_id)
-                .single()
-                .execute()
-            )
-            credits = credit_res.data["balance"] if credit_res.data else 0
-        except Exception:
-            credits = 0
+            account, credits = await run_in_threadpool(_load_global_sync, user_id)
+            last = None
+            break
+        except Exception as e:
+            last = e
+            await asyncio.sleep(0.3 * (attempt + 1))
+    if last is not None:
+        raise HTTPException(status_code=503, detail="Temporary server problem. Please retry.")
 
     return {
         "id":            user_id,
@@ -98,8 +83,7 @@ async def get_current_global_user(
 def require_global_plan(current_user: dict) -> None:
     """
     Call this in any global route that requires an active paid plan.
-    Global has no free tier — "no plan" is a hard stop, not a
-    lower-feature tier the way India's Starter still gets basic access.
+    Global has no free tier — "no plan" is a hard stop.
     """
     if not current_user.get("plan"):
         raise HTTPException(

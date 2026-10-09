@@ -12,6 +12,7 @@ Functions:
   mark_alerts_read(user_id, asin)        → marks all alerts for ASIN as read
 """
 
+import asyncio
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from config.database import get_anon_client, get_service_client
@@ -363,7 +364,7 @@ async def _scrape_product(asin: str, platform: Platform) -> Optional[dict]:
         html = await scrape_amazon_product(asin)
         if not html:
             return None
-        return parse_product_page(html, asin)
+        return await asyncio.to_thread(parse_product_page, html, asin)               # India
     else:
         # Flipkart — asin here is the product URL for Flipkart
         html = await scrape_flipkart_product(asin)
@@ -430,6 +431,44 @@ def _get_user_plan(user_id: str) -> str:
     except Exception:
         return "starter"
 
+def _charge_india_daily(asin: str, platform: Platform) -> None:
+    """Per-run 1 credit per user per product. Skipped when the once-a-day billing job is on."""
+    from services.scale.billing import billing_enabled
+    if billing_enabled("IN"):
+        return
+    from services.billing.credit_manager import check_credits, deduct_credits
+    db = get_service_client()
+    try:
+        rows = (db.table("competitor_watchlist").select("user_id")
+                .eq("asin", asin).eq("platform", platform.value).execute().data or [])
+    except Exception:
+        return
+    for r in rows:
+        try:
+            check_credits(r["user_id"], 1)
+            deduct_credits(user_id=r["user_id"], cost=1, action="daily_track",
+                           description=f"Daily tracking: {asin}")
+        except Exception:
+            logger.info(f"Skipped daily-track charge user={r['user_id']} asin={asin}")
+
+
+def _persist_india(asin, platform, product_data):
+    """Sync DB work for one refreshed product. Runs in a worker thread so it never blocks the event loop."""
+    db = get_service_client()
+    _write_snapshot(asin, platform, product_data)
+    if platform == Platform.AMAZON:
+        record_refresh("IN", asin, product_data)
+    db.table("competitor_watchlist").update({
+        "last_known_price": product_data.get("price", 0), "last_known_bsr": product_data.get("bsr"),
+        "last_known_rating": product_data.get("rating", 0), "last_known_review_count": product_data.get("review_count", 0),
+        "last_known_in_stock": product_data.get("in_stock", True),
+        "last_updated": datetime.now(timezone.utc).isoformat(),
+    }).eq("asin", asin).eq("platform", platform.value).execute()
+    
+    alerts = run_alert_check_for_asin(asin, platform)
+    _charge_india_daily(asin, platform)
+    return alerts
+
 async def refresh_all_tracked_products(max_per_run: int = 100) -> dict:
     """
     Re-scrapes every DISTINCT ASIN currently on ANY user's watchlist, writes
@@ -479,20 +518,7 @@ async def refresh_all_tracked_products(max_per_run: int = 100) -> dict:
                 failed += 1
                 continue
 
-            _write_snapshot(asin, platform, product_data)
-            if platform == Platform.AMAZON:
-                record_refresh("IN", asin, product_data)
-
-            db.table("competitor_watchlist").update({
-                "last_known_price":        product_data.get("price", 0),
-                "last_known_bsr":          product_data.get("bsr"),
-                "last_known_rating":       product_data.get("rating", 0),
-                "last_known_review_count": product_data.get("review_count", 0),
-                "last_known_in_stock":     product_data.get("in_stock", True),
-                "last_updated":            datetime.now(timezone.utc).isoformat(),
-            }).eq("asin", asin).eq("platform", platform_str).execute()
-
-            alerts_created += run_alert_check_for_asin(asin, platform)
+            alerts_created += await asyncio.to_thread(_persist_india, asin, platform, product_data)
             refreshed += 1
         except Exception as e:
             logger.error(f"Bulk refresh failed for {asin}: {e}")
@@ -506,3 +532,4 @@ async def refresh_all_tracked_products(max_per_run: int = 100) -> dict:
         "alerts_created": alerts_created,
         "total_candidates": len(targets),
     }
+
