@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     )
 
     # ── App ────────────────────────────────────────────────────────────────────
-    APP_NAME: str = "AppStoma API"
+    APP_NAME: str = "Sellsi API"
     APP_VERSION: str = "0.7.9"
     ENVIRONMENT: Literal["development", "staging", "production"] = "production"
     DEBUG: bool = False
