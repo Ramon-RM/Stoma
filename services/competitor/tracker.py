@@ -447,9 +447,12 @@ async def refresh_all_tracked_products(max_per_run: int = 100) -> dict:
     """
     db = get_service_client()
 
+    from services.scale.billing import blocked_users
+    blocked = blocked_users("IN")
+
     rows = (
         db.table("competitor_watchlist")
-        .select("asin, platform, last_updated")
+        .select("asin, platform, last_updated, user_id")
         .order("last_updated", desc=False)
         .execute()
     ).data or []
@@ -457,6 +460,8 @@ async def refresh_all_tracked_products(max_per_run: int = 100) -> dict:
     seen = set()
     targets = []
     for r in rows:
+        if r["user_id"] in blocked:
+            continue                      # paused: not enough credits today
         key = (r["asin"], r["platform"])
         if key not in seen:
             seen.add(key)

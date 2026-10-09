@@ -91,10 +91,16 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
 
-    # ── Email alerts for Scale trend rules (optional; leave blank to disable) ──
+    # ── Email for Scale alerts + morning digest (leave blank to disable email) ──
     RESEND_API_KEY: str = ""
     ALERT_FROM_EMAIL: str = "AppStoma <alerts@appstoma.site>"
-    
+
+    # ── Daily tracking billing (ALL OFF by default: nothing is charged until you switch it on) ──
+    DAILY_BILLING_ENABLED: bool = False
+    DAILY_BILLING_MARKETS: str = "IN"              # start with IN; add "IN,US,GB" after patch 13b
+    TRACK_CREDITS_PER_PRODUCT_DAY: float = 0.6     # change later when you raise prices; no code change
+    KEYWORD_GROUP_CREDITS_PER_DAY: int = 1
+
     # ─── Computed helpers ──────────────────────────────────────────────────────
     @property
     def allowed_origins_list(self) -> list[str]:

@@ -70,13 +70,11 @@ async def _refresh_marketplace(marketplace: Marketplace) -> dict:
     refreshed, failed = 0, 0
 
     try:
-        res = (
-            db.table("global_competitor_watchlist")
-            .select("asin")
-            .eq("marketplace", marketplace.value)
-            .execute()
-        )
-        asins = sorted({row["asin"] for row in (res.data or [])})
+        from services.scale.billing import blocked_users
+        blocked = blocked_users(marketplace.value)
+        res = (db.table("global_competitor_watchlist").select("asin, user_id")
+               .eq("marketplace", marketplace.value).execute())
+        asins = sorted({row["asin"] for row in (res.data or []) if row["user_id"] not in blocked})
     except Exception as e:
         logger.error(f"[global] Failed to load watchlist ASINs [{marketplace.value}]: {e}")
         return {"asins": 0, "refreshed": 0, "failed": 0}
@@ -112,7 +110,7 @@ async def _refresh_one_asin(asin: str, marketplace: Marketplace) -> bool:
     record_refresh(marketplace.value, asin, product)
     _write_product_cache(product, marketplace)
     _update_watchlist_rows(asin, marketplace, product)
-    run_alert_check_for_asin(asin, marketplace)     
+    run_alert_check_for_asin(asin, marketplace)
 
     return True
 
@@ -183,6 +181,10 @@ def _update_watchlist_rows(asin: str, marketplace: Marketplace, data: dict) -> N
     except Exception as e:
         logger.warning(f"[global] Watchlist update failed for {asin} [{marketplace.value}]: {e}")
         return
+
+    from services.scale.billing import billing_enabled
+    if billing_enabled(marketplace.value):
+        return      # credits are charged once per day by /internal/daily-billing, not per refresh run
 
     try:
         rows_res = (
