@@ -327,7 +327,8 @@ async def refresh_competitor(user_id: str, asin: str, platform: Platform) -> dic
     if not product_data:
         raise ValueError(f"Scrape failed for {asin}")
 
-    _write_snapshot(asin, platform, product_data)
+    if not _write_snapshot(asin, platform, product_data):
+        raise ValueError(f"Could not save the new reading for {asin}. Please try again.")
     if platform == Platform.AMAZON:
         record_refresh("IN", asin, product_data)
 
