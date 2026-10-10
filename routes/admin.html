@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>AppStoma Admin</title>
+<style>
+  :root{--bg:#080c10;--card:#0d1117;--el:#111820;--bd:#1c2433;--blue:#2d7ef7;--green:#00d084;--amber:#f5a623;--red:#ef4444;--t1:#e8edf4;--t2:#7a8899;--t3:#4a5568}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--t1);font-family:"DM Sans",system-ui,sans-serif;font-size:14px}
+  button,input,select{font:inherit;color:inherit}
+  .hidden{display:none!important}
+  input,select{background:var(--el);border:1px solid var(--bd);border-radius:10px;padding:9px 12px;outline:none;width:100%}
+  input:focus,select:focus{border-color:var(--blue)}
+  button{cursor:pointer;border:1px solid var(--bd);background:var(--el);border-radius:10px;padding:9px 14px;font-weight:600}
+  button:hover{border-color:var(--blue)}
+  .primary{background:var(--blue);border-color:var(--blue);color:#fff}
+  .danger{color:var(--red)} .danger:hover{border-color:var(--red)}
+  .small{padding:5px 10px;font-size:12px;border-radius:8px}
+  #login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+  .box{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:28px;width:100%;max-width:360px}
+  h1{font-size:20px;margin-bottom:4px} .sub{color:var(--t2);font-size:13px;margin-bottom:18px}
+  .err{color:var(--red);font-size:13px;margin-top:10px;min-height:16px}
+  header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--bd);background:var(--card);position:sticky;top:0;z-index:5}
+  header h1{margin:0;flex:1}
+  main{padding:20px;max-width:1300px;margin:0 auto}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px}
+  .stat{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px}
+  .stat .l{color:var(--t2);font-size:12px} .stat .v{font-size:26px;font-weight:700;margin-top:4px}
+  .stat .s{color:var(--t3);font-size:11px;margin-top:2px}
+  .panel{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:16px;margin-bottom:18px}
+  .panel h2{font-size:14px;margin-bottom:12px}
+  .row{display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr auto;gap:10px;align-items:end}
+  .row label{display:block;color:var(--t2);font-size:11px;margin-bottom:4px}
+  @media(max-width:900px){.row{grid-template-columns:1fr 1fr}}
+  .toolbar{display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+  .toolbar input{max-width:320px}
+  .tablewrap{overflow-x:auto;border:1px solid var(--bd);border-radius:14px;background:var(--card)}
+  table{width:100%;border-collapse:collapse;min-width:900px}
+  th{color:var(--t3);font-size:11px;text-transform:uppercase;letter-spacing:.05em;text-align:left;padding:10px 12px;border-bottom:1px solid var(--bd)}
+  td{padding:10px 12px;border-bottom:1px solid var(--bd);vertical-align:middle}
+  tr:last-child td{border-bottom:0} tr:hover td{background:#0f1520}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--t3);margin-right:6px}
+  .dot.on{background:var(--green);box-shadow:0 0 8px var(--green)}
+  .pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:700;border:1px solid var(--bd);text-transform:capitalize}
+  .pill.growth{color:var(--blue);border-color:#2d7ef755} .pill.pro{color:var(--amber);border-color:#f5a62355} .pill.scale{color:var(--green);border-color:#00d08455}
+  .muted{color:var(--t2);font-size:12px} .mono{font-family:ui-monospace,monospace;font-size:11px;color:var(--t3)}
+  .actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+  #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--el);border:1px solid var(--bd);padding:10px 16px;border-radius:12px;z-index:50;max-width:90vw}
+  #toast.ok{border-color:var(--green);color:var(--green)} #toast.bad{border-color:var(--red);color:var(--red)}
+</style>
+</head>
+<body>
+
+<div id="login">
+  <div class="box">
+    <h1>AppStoma Admin</h1>
+    <p class="sub">Restricted area.</p>
+    <input id="pw" type="password" placeholder="Admin password" autofocus>
+    <button class="primary" style="width:100%;margin-top:12px" onclick="login()">Sign in</button>
+    <div class="err" id="loginErr"></div>
+  </div>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <h1>AppStoma Admin</h1>
+    <span class="muted" id="updated"></span>
+    <button class="small" onclick="load()">Refresh</button>
+    <button class="small danger" onclick="logout()">Log out</button>
+  </header>
+  <main>
+    <div class="grid" id="stats"></div>
+
+    <div class="panel">
+      <h2>Manage a user (by email or user ID)</h2>
+      <div class="row">
+        <div><label>Email or User ID</label><input id="f_id" placeholder="user@email.com"></div>
+        <div><label>Market</label>
+          <select id="f_mkt" onchange="syncCycle()"><option value="IN">India</option><option value="US">USA</option><option value="GB">UK</option></select></div>
+        <div><label>Plan</label>
+          <select id="f_plan"><option value="growth">Growth</option><option value="pro">Pro</option><option value="scale">Scale</option></select></div>
+        <div><label>Billing (US/UK)</label>
+          <select id="f_cycle"><option value="monthly">Monthly</option><option value="quarterly">3-month pass</option></select></div>
+        <div><label>Credits (blank = plan default)</label><input id="f_cred" type="number" min="0" placeholder="auto"></div>
+        <div><button class="primary" onclick="setPlan()">Set plan</button></div>
+      </div>
+      <div class="row" style="margin-top:12px;grid-template-columns:1fr 1fr auto auto">
+        <div><label>Add / subtract credits (uses Email + Market above)</label><input id="f_add" type="number" placeholder="e.g. 200 or -50"></div>
+        <div></div>
+        <div><button onclick="addCredits()">Apply credits</button></div>
+        <div><button class="danger" onclick="revoke()">Remove plan</button></div>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <input id="q" placeholder="Search email, name or ID…" oninput="render()">
+      <select id="flt" style="max-width:200px" onchange="render()">
+        <option value="all">All users</option><option value="online">Online now</option>
+        <option value="paid">Paid (any market)</option><option value="free">No plan</option>
+      </select>
+    </div>
+
+    <div class="tablewrap"><table>
+      <thead><tr><th>User</th><th>Status</th><th>India</th><th>Global</th><th>Last active</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </main>
+</div>
+<div id="toast" class="hidden"></div>
+
+<script>
+let TOKEN = sessionStorage.getItem("admin_token") || "";
+let DATA = null, timer = null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+function toast(msg, ok=true){const t=$("toast");t.textContent=msg;t.className=ok?"ok":"bad";clearTimeout(t._h);t._h=setTimeout(()=>t.className="hidden",4000)}
+
+async function api(path, opts={}){
+  const r = await fetch("/admin"+path, {...opts, headers:{"Content-Type":"application/json", ...(TOKEN?{Authorization:"Bearer "+TOKEN}:{})}});
+  const d = await r.json().catch(()=>({}));
+  if (r.status===401 && path!=="/login"){ logout(); throw new Error("Session expired"); }
+  if (!r.ok) throw new Error(typeof d.detail==="string" ? d.detail : "Request failed");
+  return d;
+}
+
+async function login(){
+  $("loginErr").textContent="";
+  try{
+    const d = await api("/login",{method:"POST",body:JSON.stringify({password:$("pw").value})});
+    TOKEN=d.token; sessionStorage.setItem("admin_token",TOKEN); $("pw").value=""; start();
+  }catch(e){ $("loginErr").textContent=e.message; }
+}
+$("pw").addEventListener("keydown",e=>{if(e.key==="Enter")login()});
+
+function logout(){ TOKEN=""; sessionStorage.removeItem("admin_token"); clearInterval(timer);
+  $("app").classList.add("hidden"); $("login").classList.remove("hidden"); }
+
+function start(){ $("login").classList.add("hidden"); $("app").classList.remove("hidden"); load(); clearInterval(timer); timer=setInterval(load,30000); }
+
+async function load(){
+  try{ DATA = await api("/overview"); render(); $("updated").textContent="Updated "+new Date().toLocaleTimeString(); }
+  catch(e){ if(TOKEN) toast(e.message,false); }
+}
+
+function ago(iso){
+  if(!iso) return "never";
+  const s=(Date.now()-new Date(iso))/1000;
+  if(s<90) return "just now"; if(s<3600) return Math.floor(s/60)+" min ago";
+  if(s<86400) return Math.floor(s/3600)+" h ago"; return Math.floor(s/86400)+" d ago";
+}
+const pill = p => p && p!=="starter" ? `<span class="pill ${esc(p)}">${esc(p)}</span>` : `<span class="muted">none</span>`;
+
+function render(){
+  if(!DATA) return;
+  const s=DATA.stats;
+  $("stats").innerHTML = [
+    ["Total users", s.total_users, ""],
+    ["Online now", s.online_now, `active in last ${s.online_window_minutes} min`],
+    ["Active (24h)", s.active_24h, ""],
+    ["Paid · India", s.paid_india, `G ${s.india_plans.growth} · P ${s.india_plans.pro} · S ${s.india_plans.scale}`],
+    ["Paid · US/UK", s.paid_global, `G ${s.global_plans.growth} · P ${s.global_plans.pro} · S ${s.global_plans.scale}`],
+    ["Credits held · India", s.total_credits_india.toLocaleString(), ""],
+    ["Credits held · US/UK", s.total_credits_global.toLocaleString(), ""],
+  ].map(([l,v,sub])=>`<div class="stat"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join("");
+
+  const q=$("q").value.trim().toLowerCase(), f=$("flt").value;
+  const list = DATA.users.filter(u=>{
+    if(q && !(`${u.email} ${u.full_name||""} ${u.id}`.toLowerCase().includes(q))) return false;
+    const paid = u.india.plan!=="starter" || !!u.global;
+    if(f==="online") return u.online; if(f==="paid") return paid; if(f==="free") return !paid;
+    return true;
+  });
+  $("rows").innerHTML = list.map(u=>`
+    <tr>
+      <td><div>${esc(u.email)}</div><div class="muted">${esc(u.full_name||"")}</div><div class="mono">${esc(u.id)}</div></td>
+      <td><span class="dot ${u.online?"on":""}"></span>${u.online?"Online":"Offline"}</td>
+      <td>${pill(u.india.plan)} <span class="muted">${u.india.credits} cr</span></td>
+      <td>${u.global ? `${pill(u.global.plan)} <span class="muted">${esc(u.global.marketplace)} · ${esc(u.global.cycle)} · ${u.global.credits} cr</span>` : `<span class="muted">none</span>`}</td>
+      <td class="muted">${ago(u.last_active)}</td>
+      <td><div class="actions"><button class="small" onclick="pick('${esc(u.email)}')">Select</button></div></td>
+    </tr>`).join("") || `<tr><td colspan="6" class="muted" style="padding:20px">No users match.</td></tr>`;
+}
+
+function pick(email){ $("f_id").value=email; window.scrollTo({top:0,behavior:"smooth"}); $("f_id").focus(); }
+function syncCycle(){ $("f_cycle").disabled = $("f_mkt").value==="IN"; }
+syncCycle();
+
+function ident(){ const v=$("f_id").value.trim(); if(!v){toast("Enter an email or user ID",false);return null} return v; }
+
+async function act(path, body, confirmMsg){
+  if(confirmMsg && !confirm(confirmMsg)) return;
+  try{ const d=await api(path,{method:"POST",body:JSON.stringify(body)}); toast(d.message); load(); }
+  catch(e){ toast(e.message,false); }
+}
+function setPlan(){
+  const id=ident(); if(!id) return;
+  const c=$("f_cred").value;
+  act("/set-plan",{identifier:id,market:$("f_mkt").value,plan:$("f_plan").value,billing_cycle:$("f_cycle").value,credits:c===""?null:parseInt(c)},
+      `Set ${id} to ${$("f_plan").value} on ${$("f_mkt").value}? This overwrites their credit balance.`);
+}
+function addCredits(){
+  const id=ident(); if(!id) return;
+  const a=parseInt($("f_add").value); if(!a){toast("Enter a credit amount",false);return}
+  act("/add-credits",{identifier:id,market:$("f_mkt").value,amount:a});
+}
+function revoke(){
+  const id=ident(); if(!id) return;
+  act("/revoke-plan",{identifier:id,market:$("f_mkt").value},`Remove ${$("f_mkt").value} plan and credits for ${id}?`);
+}
+
+if(TOKEN) start();
+</script>
+</body>
+</html>
