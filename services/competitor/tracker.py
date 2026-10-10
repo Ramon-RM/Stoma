@@ -374,25 +374,23 @@ async def _scrape_product(asin: str, platform: Platform) -> Optional[dict]:
         return {"asin": asin, "platform": "flipkart", "title": asin, "price": 0, "rating": 0, "review_count": 0}
 
 
-def _write_snapshot(asin: str, platform: Platform, data: dict) -> None:
-    """Saves a competitor snapshot row. Logs at ERROR so a failed write can never be silent again."""
-    try:
-        db = get_service_client()
-        db.table("competitor_snapshots").insert({
-            "asin":           asin,
-            "platform":       platform.value,
-            "price":          data.get("price") or 0,
-            "original_price": data.get("original_price"),
-            "bsr":            data.get("bsr"),
-            "bsr_category":   data.get("bsr_category"),
-            "rating":         data.get("rating") or 0,
-            "review_count":   data.get("review_count") or 0,
-            "seller_count":   data.get("seller_count") or 0,   # THE FIX: key exists with value None
-            "in_stock":       data.get("in_stock", True),
-            "price_source":   data.get("price_source"),
-        }).execute()
-    except Exception as e:
-        logger.error(f"SNAPSHOT WRITE FAILED asin={asin}: {e}")
+def _write_snapshot(asin: str, platform: Platform, data: dict) -> bool:
+    row = {
+        "asin": asin, "platform": platform.value,
+        "price": data.get("price") or 0, "original_price": data.get("original_price"),
+        "bsr": data.get("bsr"), "bsr_category": data.get("bsr_category"),
+        "rating": data.get("rating") or 0, "review_count": data.get("review_count") or 0,
+        "seller_count": data.get("seller_count") or 0,
+        "in_stock": data.get("in_stock", True), "price_source": data.get("price_source"),
+    }
+    for attempt in (1, 2):
+        try:
+            get_service_client().table("competitor_snapshots").insert(row).execute()
+            return True
+        except Exception as e:
+            logger.error(f"SNAPSHOT WRITE FAILED asin={asin} attempt={attempt}: {e}")
+            get_service_client.cache_clear()   # drop the dead connection; next call builds a fresh client
+    return False
 
 
 def _write_product_cache(data: dict, platform: Platform) -> None:
@@ -453,18 +451,18 @@ def _charge_india_daily(asin: str, platform: Platform) -> None:
 
 
 def _persist_india(asin, platform, product_data):
-    """Sync DB work for one refreshed product. Runs in a worker thread so it never blocks the event loop."""
-    db = get_service_client()
-    _write_snapshot(asin, platform, product_data)
+    if not _write_snapshot(asin, platform, product_data):
+        raise RuntimeError(f"snapshot not saved for {asin}")   # counted as failed; retried first next run
     if platform == Platform.AMAZON:
         record_refresh("IN", asin, product_data)
+    db = get_service_client()            # fetched AFTER the write, in case the client was reset
     db.table("competitor_watchlist").update({
         "last_known_price": product_data.get("price", 0), "last_known_bsr": product_data.get("bsr"),
         "last_known_rating": product_data.get("rating", 0), "last_known_review_count": product_data.get("review_count", 0),
         "last_known_in_stock": product_data.get("in_stock", True),
         "last_updated": datetime.now(timezone.utc).isoformat(),
     }).eq("asin", asin).eq("platform", platform.value).execute()
-    
+
     alerts = run_alert_check_for_asin(asin, platform)
     _charge_india_daily(asin, platform)
     return alerts
