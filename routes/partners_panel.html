@@ -29,10 +29,10 @@ th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white
 <div><label>Type</label><select id="k"><option value="youtuber">YouTuber</option><option value="agency">Agency</option><option value="teacher">Teacher / trainer</option><option value="own_channel">My own channel</option><option value="other">Other</option></select></div>
 <div><label>Code (optional)</label><input id="c" placeholder="auto, e.g. YT-RAHUL"></div>
 <div><label>Commission %</label><input id="p" type="number" min="0" max="100" step="0.5" value="20"></div>
-<div><label>Bonus credits on code</label><input id="b" type="number" min="0" max="5000" value="0"></div>
+<div><label>Bonus credits when code is entered</label><input id="b" type="number" min="0" max="5000" value="50"></div>
 <div><label>Contact (private)</label><input id="ct" placeholder="@handle / email"></div>
 <div><button>Create</button></div></form>
-<h2>Partners</h2><div class="scroll"><table><thead><tr><th>Name</th><th>Type</th><th>Code</th><th>Link</th><th>Signups</th><th>Paid</th><th>Conv.</th><th>Est. MRR</th><th>Commission due/mo</th><th>On</th></tr></thead><tbody id="pt"></tbody></table></div>
+<h2>Partners</h2><div class="scroll"><table><thead><tr><th>Name</th><th>Type</th><th>Code (coupon)</th><th>Bonus credits</th><th>Link</th><th>Signups</th><th>Paid</th><th>Conv.</th><th>Est. MRR</th><th>Commission due/mo</th><th>On</th></tr></thead><tbody id="pt"></tbody></table></div>
 <h2>Where signups come from</h2><div class="scroll"><table><thead><tr><th>Source</th><th>Signups</th><th>Paid</th></tr></thead><tbody id="st"></tbody></table></div>
 <h2>Recent attributed signups</h2><div class="scroll"><table><thead><tr><th>When</th><th>Email</th><th>Source</th><th>Plan</th></tr></thead><tbody id="rt"></tbody></table></div>
 </div></div>
@@ -52,11 +52,11 @@ function logout(){T='';sessionStorage.removeItem('admin_token');$('app').hidden=
 function show(){$('login').hidden=true;$('app').hidden=false;load()}
 async function load(){try{const d=await api('/admin/partners/data');
  $('cards').innerHTML=[['Attributed signups',d.totals.attributed_signups],['Paid (of those)',d.totals.paid],['Partner MRR (est.)',money(d.totals.partner_mrr)],['Partners',d.partners.length]].map(([a,b])=>'<div class="card"><span class="mut">'+a+'</span><b>'+esc(b)+'</b></div>').join('');
- $('pt').innerHTML=d.partners.map(p=>'<tr><td>'+esc(p.name)+'</td><td><span class="pill">'+esc(p.kind)+'</span></td><td><code>'+esc(p.code)+'</code></td><td><button class="ghost" onclick="copy(\''+esc(p.link)+'\')">Copy link</button></td><td>'+p.signups+'</td><td>'+p.paid+'</td><td>'+(p.signups?Math.round(p.paid/p.signups*100)+'%':'-')+'</td><td>'+money(p.mrr)+'</td><td>'+money(p.commission_est)+' <span class="mut">('+p.commission_pct+'%)</span></td><td><input type="checkbox" '+(p.is_active?'checked':'')+' onchange="tog(\''+esc(p.code)+'\',this.checked)"></td></tr>').join('')||'<tr><td colspan="10" class="mut">No partners yet. Create one above.</td></tr>';
+ $('pt').innerHTML=d.partners.map(p=>'<tr><td>'+esc(p.name)+'</td><td><span class="pill">'+esc(p.kind)+'</span></td><td><code>'+esc(p.code)+'</code> <button class="ghost" onclick="copy(\''+esc(p.code)+'\')">Copy code</button></td><td>'+(p.bonus_credits>0?'+'+p.bonus_credits:'<span class="bad">none</span>')+'</td><td><button class="ghost" onclick="copy(\''+esc(p.link)+'\')">Copy link</button></td><td>'+p.signups+'</td><td>'+p.paid+'</td><td>'+(p.signups?Math.round(p.paid/p.signups*100)+'%':'-')+'</td><td>'+money(p.mrr)+'</td><td>'+money(p.commission_est)+' <span class="mut">('+p.commission_pct+'%)</span></td><td><input type="checkbox" '+(p.is_active?'checked':'')+' onchange="tog(\''+esc(p.code)+'\',this.checked)"></td></tr>').join('')||'<tr><td colspan="11" class="mut">No partners yet. Create one above.</td></tr>';
  $('st').innerHTML=d.sources.map(s=>'<tr><td>'+esc(s.source)+'</td><td>'+s.signups+'</td><td>'+s.paid+'</td></tr>').join('')||'<tr><td colspan="3" class="mut">No data yet.</td></tr>';
  $('rt').innerHTML=d.recent.map(r=>'<tr><td>'+esc((r.created_at||'').slice(0,16).replace('T',' '))+'</td><td>'+esc(r.email)+'</td><td>'+esc(r.source)+'</td><td>'+(r.paid?'<span class="ok">'+esc([r.plan,r.global_plan].filter(Boolean).join(' + '))+'</span>':'<span class="mut">free</span>')+'</td></tr>').join('')||'<tr><td colspan="4" class="mut">No data yet.</td></tr>'}catch(e){say(e.message,1)}}
 async function create(e){e.preventDefault();try{const d=await api('/admin/partners/create',{method:'POST',body:JSON.stringify({name:$('n').value,kind:$('k').value,code:$('c').value||null,commission_pct:+$('p').value||0,bonus_credits:+$('b').value||0,contact:$('ct').value||null})});
- say('Created '+d.code+' - link copied: '+d.link);copy(d.link,1);e.target.reset();load()}catch(x){say(x.message,1)}return false}
+ say('Created. Coupon code: '+d.code+'  |  Link (copied): '+d.link);copy(d.link,1);e.target.reset();load()}catch(x){say(x.message,1)}return false}
 async function tog(code,active){try{await api('/admin/partners/toggle',{method:'POST',body:JSON.stringify({code,active})});say(code+(active?' on':' off'))}catch(x){say(x.message,1)}}
 function copy(t,q){navigator.clipboard&&navigator.clipboard.writeText(t);if(!q)say('Copied '+t)}
 T?show():logout();
