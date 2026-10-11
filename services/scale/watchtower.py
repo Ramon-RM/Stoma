@@ -181,7 +181,7 @@ def teaser(user_id: str, m: str) -> dict:
 _DOT = {"urgent": "#ef4444", "warning": "#f5a623", "info": "#2d7ef7"}
 
 
-def build_digest(items: list[dict], base_url: str = "https://appstoma.site") -> tuple[str, str]:
+def build_digest(items: list[dict], base_url: str = "https://sellsi.site") -> tuple[str, str]:
     """PURE. items need: asin,title,message,old_value,new_value,severity. Everything from Amazon is escaped."""
     esc = lambda s: _html.escape(str(s or ""))
     by_asin: dict = {}
@@ -198,7 +198,7 @@ def build_digest(items: list[dict], base_url: str = "https://appstoma.site") -> 
         blocks.append(f'<p style="margin:16px 0 4px"><b>{esc((its[0].get("title") or asin)[:90])}</b></p>'
                       f'<ul style="margin:0;padding-left:18px">{lines}</ul>')
     n = len(items)
-    subject = f"AppStoma Watchtower: {n} competitor change{'s' if n != 1 else ''} overnight"
+    subject = f"Sellsi Watchtower: {n} competitor change{'s' if n != 1 else ''} overnight"
     body = (f'<div style="font-family:Arial,sans-serif;font-size:14px;color:#111">'
             f'<p>Here is what changed on the competitors you track:</p>{"".join(blocks)}'
             f'<p style="margin-top:24px"><a href="{base_url}/competitor">Open the Watchtower</a></p>'
