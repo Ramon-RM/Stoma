@@ -93,7 +93,7 @@ class Settings(BaseSettings):
 
     # ── Email for Scale alerts + morning digest (leave blank to disable email) ──
     RESEND_API_KEY: str = ""
-    ALERT_FROM_EMAIL: str = "AppStoma <alerts@appstoma.site>"
+    ALERT_FROM_EMAIL: str = "Sellsi <alerts@Sellsi.site>"
 
     # ── Daily tracking billing (ALL OFF by default: nothing is charged until you switch it on) ──
     DAILY_BILLING_ENABLED: bool = False

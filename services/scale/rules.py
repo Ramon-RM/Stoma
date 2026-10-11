@@ -227,7 +227,7 @@ async def send_email(to: str, subject: str, html: str) -> bool:
         async with httpx.AsyncClient(timeout=15) as c:
             r = await c.post("https://api.resend.com/emails",
                              headers={"Authorization": f"Bearer {key}"},
-                             json={"from": getattr(settings, "ALERT_FROM_EMAIL", "AppStoma <alerts@appstoma.site>"),
+                             json={"from": getattr(settings, "ALERT_FROM_EMAIL", "Sellsi <alerts@sellsi.site>"),
                                    "to": [to], "subject": subject, "html": html})
         if r.status_code >= 300:
             logger.warning(f"email rejected {r.status_code}: {r.text[:200]}")
@@ -305,7 +305,7 @@ async def _fire(rule: dict, ev: dict, rows: list[dict]) -> None:
     if rule.get("notify_email"):
         to = _user_email(rule["user_id"])
         li = "".join(f"<li>{d['label']} ({d['relation']}{', inferred' if d['inferred'] else ''})</li>" for d in drivers)
-        await send_email(to, f"AppStoma: {msg}",
+        await send_email(to, f"Sellsi: {msg}",
                          f"<p><b>{title[:90]}</b></p><p>{msg} (confidence: {ev.get('confidence')}).</p>"
                          f"<p>{narrative}</p><ul>{li}</ul>")
 

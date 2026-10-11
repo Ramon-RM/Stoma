@@ -193,7 +193,7 @@ async def test_email(to: str, x_internal_secret: Optional[str] = Header(default=
     import httpx
     async with httpx.AsyncClient(timeout=15) as c:
         r = await c.post("https://api.resend.com/emails", headers={"Authorization": f"Bearer {key}"},
-                         json={"from": sender, "to": [to], "subject": "AppStoma test email",
+                         json={"from": sender, "to": [to], "subject": "Sellsi test email",
                                "html": "<p>If you can read this, email alerts are working.</p>"})
     info["provider_status"], info["provider_answer"] = r.status_code, r.text[:300]
     return info
