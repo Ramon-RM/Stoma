@@ -233,26 +233,20 @@ def redeem(body: RedeemBody, current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="This code isn't valid.")
     bonus = int(partner["bonus_credits"])
 
-    if body.market != "IN":                          # check BEFORE claiming the one-time redemption
-        has = db.table("global_credits").select("user_id").eq("user_id", uid).limit(1).execute().data
-        if not has:
-            raise HTTPException(status_code=400, detail="Pick a US/UK plan first, then enter your code.")
+    has_global = _has_paid_plan(db, uid, body.market)      # name kept: True = a paid plan exists, grant now
+    # No US/UK plan yet: save the code now (applied=False); the credits are added automatically once they have a plan.
     try:
-        db.table("coupon_redemptions").insert(
-            {"user_id": uid, "code": code, "market": body.market, "credits": bonus}).execute()
+        db.table("coupon_redemptions").insert({"user_id": uid, "code": code, "market": body.market,
+                                               "credits": bonus, "applied": has_global}).execute()
     except Exception:
         raise HTTPException(status_code=409, detail="You've already used a code on this account.")
 
-    try:
-        if body.market == "IN":
-            from services.billing.credit_manager import add_credits
-            add_credits(uid, bonus, "coupon_bonus", f"Code {code}: +{bonus} credits", reference_id=code)
-        else:
-            from services.billing.global_credit_manager import add_global_credits
-            add_global_credits(uid, bonus, "coupon_bonus", f"Code {code}: +{bonus} credits", reference_id=code)
-    except Exception:
-        db.table("coupon_redemptions").delete().eq("user_id", uid).execute()   # let them retry
-        raise
+    if has_global:
+        try:
+            _grant(uid, body.market, bonus, code)
+        except Exception:
+            db.table("coupon_redemptions").delete().eq("user_id", uid).execute()   # let them retry
+            raise
 
     # a coupon also tells us where the user came from, if nothing else did
     cur = db.table("signup_attribution").select("ref_code").eq("user_id", uid).limit(1).execute().data
@@ -260,8 +254,57 @@ def redeem(body: RedeemBody, current_user: dict = Depends(get_current_user)):
         db.table("signup_attribution").insert({"user_id": uid, "ref_code": code, "utm_source": "coupon"}).execute()
     elif not cur[0].get("ref_code"):
         db.table("signup_attribution").update({"ref_code": code}).eq("user_id", uid).execute()
-    logger.info(f"[partners] coupon {code} redeemed by {uid} (+{bonus} {body.market})")
+    logger.info(f"[partners] coupon {code} redeemed by {uid} (+{bonus} {body.market}, applied={has_global})")
+    if not has_global:
+        return {"ok": True, "pending": True, "credits_added": 0,
+                "message": f"Code saved! +{bonus} credits will be added automatically when you buy a plan."}
     return {"ok": True, "credits_added": bonus, "message": f"+{bonus} credits added."}
+
+
+def _has_paid_plan(db, uid: str, market: str) -> bool:
+    """Bonus credits are only for paying customers. India: profiles.plan is not 'starter'. US/UK: see _has_global_plan."""
+    if market == "IN":
+        rows = db.table("profiles").select("plan").eq("id", uid).limit(1).execute().data or []
+        return bool(rows and rows[0].get("plan") in INDIA_MONTHLY_INR)
+    return _has_global_plan(db, uid)
+
+
+def _has_global_plan(db, uid: str) -> bool:
+    """True only when the user has a real US/UK plan (a global_accounts row is written when a plan is bought or granted).
+    A free account can already have a global_credits row, so that row is NOT used as the test."""
+    rows = db.table("global_accounts").select("plan").eq("user_id", uid).limit(1).execute().data or []
+    return bool(rows and rows[0].get("plan") and rows[0]["plan"] not in ("starter", "free", "none"))
+
+
+def _grant(uid: str, market: str, credits: int, code: str):
+    if market == "IN":
+        from services.billing.credit_manager import add_credits
+        add_credits(uid, credits, "coupon_bonus", f"Code {code}: +{credits} credits", reference_id=code)
+    else:
+        from services.billing.global_credit_manager import add_global_credits
+        add_global_credits(uid, credits, "coupon_bonus", f"Code {code}: +{credits} credits", reference_id=code)
+
+
+@public_router.post("/apply-pending")
+def apply_pending(current_user: dict = Depends(get_current_user)):
+    """Called by the dashboard on load. Grants a saved US/UK code once the user has a plan. Safe to call often."""
+    db, uid = get_service_client(), current_user["id"]
+    row = db.table("coupon_redemptions").select("code,market,credits").eq("user_id", uid).eq("applied", False).limit(1).execute().data
+    if not row:
+        return {"applied": False}
+    r = row[0]
+    if not _has_paid_plan(db, uid, r["market"]):
+        return {"applied": False, "waiting_for_plan": True}
+    won = db.table("coupon_redemptions").update({"applied": True}).eq("user_id", uid).eq("applied", False).execute().data
+    if not won:                                       # another tab already took it
+        return {"applied": False}
+    try:
+        _grant(uid, r["market"], int(r["credits"]), r["code"])
+    except Exception:
+        db.table("coupon_redemptions").update({"applied": False}).eq("user_id", uid).execute()
+        raise
+    logger.info(f"[partners] pending coupon {r['code']} applied for {uid}")
+    return {"applied": True, "credits_added": r["credits"]}
 
 
 # ── admin endpoints ──────────────────────────────────────────────────────────
