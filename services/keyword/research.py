@@ -458,7 +458,7 @@ async def research_keywords(seed_keyword: str, platform: Platform, user_id: str)
     seed = raw.upper() if asin_mode else raw.lower()
     return await cached_keyword_search(
         key=make_key("kw", "IN", platform.value, "base", seed),
-        compute=lambda: _research_keywords_uncached(seed_keyword, platform, user_id),
+        compute=lambda: research_keywords_uncached(seed_keyword, platform, user_id),
         write_history=lambda n: _write_history(user_id, seed, platform, n),
         response_cls=KeywordSearchResponse,
         fallback_terms=set() if asin_mode else set(_fallback_variants(seed)) | {seed},
@@ -471,7 +471,7 @@ async def research_keywords_expanded(seed_keyword: str, platform: Platform, user
     seed = raw.upper() if asin_mode else raw.lower()
     return await cached_keyword_search(
         key=make_key("kw", "IN", platform.value, "expand", seed),
-        compute=lambda: _research_keywords_expanded_uncached(seed_keyword, platform, user_id),
+        compute=lambda: research_keywords_expanded_uncached(seed_keyword, platform, user_id),
         write_history=lambda n: _write_history(user_id, seed, platform, n),
         response_cls=KeywordSearchResponse,
         fallback_terms=set() if asin_mode else set(_fallback_variants(seed)) | {seed},

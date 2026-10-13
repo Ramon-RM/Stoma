@@ -346,7 +346,7 @@ async def research_global_keywords(seed_keyword: str, marketplace: Marketplace, 
     seed = raw.upper() if asin_mode else raw.lower()
     return await cached_keyword_search(
         key=make_key("kw", marketplace.value, "base", seed),
-        compute=lambda: _research_global_keywords_uncached(seed_keyword, marketplace, user_id),
+        compute=lambda: research_global_keywords_uncached(seed_keyword, marketplace, user_id),
         write_history=lambda n: _write_history(user_id, seed, marketplace, n),
         response_cls=KeywordSearchResponse,
         fallback_terms=set() if asin_mode else set(_fallback_variants(seed)) | {seed},
