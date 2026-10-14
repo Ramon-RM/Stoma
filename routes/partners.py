@@ -269,10 +269,13 @@ def _has_paid_plan(db, uid: str, market: str) -> bool:
         if market == "IN":
             rows = (db.table("subscriptions").select("razorpay_payment_id,status")
                     .eq("user_id", uid).eq("status", "active").limit(20).execute().data or [])
-            return any(r.get("razorpay_payment_id") for r in rows)
+            paid = any(r.get("razorpay_payment_id") for r in rows)
+            logger.info(f"[partners] paid-check v2 IN user={uid} verified_subscriptions={len(rows)} -> {paid}")
+            return paid
         rows = (db.table("global_credit_transactions").select("action")
                 .eq("user_id", uid).eq("marketplace", market).eq("action", "paddle_plan_purchase")
                 .limit(1).execute().data or [])
+        logger.info(f"[partners] paid-check v2 {market} user={uid} paddle_purchases={len(rows)} -> {bool(rows)}")
         return bool(rows)
     except Exception as e:
         logger.warning(f"[partners] paid-check failed for {uid} [{market}]: {e}")
