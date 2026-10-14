@@ -262,18 +262,21 @@ def redeem(body: RedeemBody, current_user: dict = Depends(get_current_user)):
 
 
 def _has_paid_plan(db, uid: str, market: str) -> bool:
-    """Bonus credits are only for paying customers. India: profiles.plan is not 'starter'. US/UK: see _has_global_plan."""
-    if market == "IN":
-        rows = db.table("profiles").select("plan").eq("id", uid).limit(1).execute().data or []
-        return bool(rows and rows[0].get("plan") in INDIA_MONTHLY_INR)
-    return _has_global_plan(db, uid)
-
-
-def _has_global_plan(db, uid: str) -> bool:
-    """True only when the user has a real US/UK plan (a global_accounts row is written when a plan is bought or granted).
-    A free account can already have a global_credits row, so that row is NOT used as the test."""
-    rows = db.table("global_accounts").select("plan").eq("user_id", uid).limit(1).execute().data or []
-    return bool(rows and rows[0].get("plan") and rows[0]["plan"] not in ("starter", "free", "none"))
+    """Bonus credits are only for customers who really PAID. A plan set by hand in the admin panel does not count.
+    India : a subscriptions row that Razorpay verified (active + a razorpay_payment_id).
+    US/UK : a Paddle purchase in that market (global_credit_transactions action 'paddle_plan_purchase')."""
+    try:
+        if market == "IN":
+            rows = (db.table("subscriptions").select("razorpay_payment_id,status")
+                    .eq("user_id", uid).eq("status", "active").limit(20).execute().data or [])
+            return any(r.get("razorpay_payment_id") for r in rows)
+        rows = (db.table("global_credit_transactions").select("action")
+                .eq("user_id", uid).eq("marketplace", market).eq("action", "paddle_plan_purchase")
+                .limit(1).execute().data or [])
+        return bool(rows)
+    except Exception as e:
+        logger.warning(f"[partners] paid-check failed for {uid} [{market}]: {e}")
+        return False          # when unsure, do NOT give free credits
 
 
 def _grant(uid: str, market: str, credits: int, code: str):
