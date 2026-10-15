@@ -101,7 +101,7 @@ def _ts(v):
         return None
 
 
-def summarize(partners, attributions, profiles, g_accounts, g_prices, redemptions=None):
+def summarize(partners, attributions, profiles, g_accounts, g_prices, redemptions=None, pay_times=None):
     """
     PURE. Builds everything the dashboard shows.
       profiles    : {user_id: {"email","plan","created_at"}}
@@ -115,6 +115,7 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
     "Paid" = has an India plan OR a US/UK plan right now. Revenue is an ESTIMATE from monthly list prices.
     """
     redemptions = redemptions or []
+    pay_times = pay_times or {}      # {user_id: ISO time of their first verified payment}
     partner_created = {p["code"]: _ts(p.get("created_at")) for p in partners}
 
     def user_money(uid: str):
@@ -139,7 +140,7 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
 
     def fresh():
         return {"signups": 0, "signups_paid": 0, "redeems": 0, "redeems_paid": 0, "pending": 0,
-                "credits_given": 0, "users": {}}
+                "credits_given": 0, "paid_before": 0, "paid_after": 0, "paid_unknown": 0, "users": {}}
 
     by_code, sources, recent, recent_redeems = {}, {}, [], []
     for a in attributions:
@@ -172,6 +173,11 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
         c = by_code.setdefault(code, fresh())
         c["redeems"] += 1
         c["redeems_paid"] += paid
+        pt, rt = _ts(pay_times.get(uid)), _ts(r.get("created_at"))
+        timing = None
+        if paid:
+            timing = "unknown" if not (pt and rt) else ("after" if pt >= rt else "before")
+            c["paid_" + timing] += 1
         if r.get("applied"):
             c["credits_given"] += int(r.get("credits") or 0)
         else:
@@ -179,7 +185,7 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
         c["users"][uid] = money                              # same person via link AND code is counted once for revenue
         recent_redeems.append({
             "email": (profiles.get(uid) or {}).get("email"), "code": code, "market": r.get("market"),
-            "credits": r.get("credits"), "applied": bool(r.get("applied")), "paid": paid,
+            "credits": r.get("credits"), "applied": bool(r.get("applied")), "paid": paid, "paid_timing": timing,
             "plan": (profiles.get(uid) or {}).get("plan") if (profiles.get(uid) or {}).get("plan") != "starter" else None,
             "global_plan": (g_accounts.get(uid) or {}).get("plan"), "created_at": r.get("created_at"),
         })
@@ -196,6 +202,7 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
         reach = len(st["users"])
         rows.append({**p, "signups": st["signups"], "paid": st["signups_paid"],
                      "redeems": st["redeems"], "redeems_paid": st["redeems_paid"], "pending": st["pending"],
+                     "paid_before": st["paid_before"], "paid_after": st["paid_after"], "paid_unknown": st["paid_unknown"],
                      "credits_given": st["credits_given"], "people": reach, "people_paid": paid_users,
                      "mrr": mrr, "commission_est": {cur: round(v * pct / 100, 2) for cur, v in mrr.items()}})
         for cur, v in mrr.items():
@@ -402,9 +409,25 @@ def partners_data(_: None = Depends(require_admin)):
             profiles[r["id"]] = r
         for r in db.table("global_accounts").select("user_id,marketplace,plan").in_("user_id", chunk).execute().data or []:
             g_accounts[r["user_id"]] = r
+    pay_times = {}
+    def _note(uid, ts):
+        if uid and ts and (uid not in pay_times or ts < pay_times[uid]):
+            pay_times[uid] = ts
+    for chunk in _chunks(ids, 150):
+        try:
+            for r in db.table("subscriptions").select("user_id,created_at,razorpay_payment_id,status").in_("user_id", chunk).execute().data or []:
+                if r.get("razorpay_payment_id") and r.get("status") == "active":
+                    _note(r["user_id"], r.get("created_at"))
+        except Exception as e:
+            logger.warning(f"[partners] could not read subscription dates: {e}")
+        try:
+            for r in db.table("global_credit_transactions").select("user_id,created_at").in_("user_id", chunk).eq("action", "paddle_plan_purchase").execute().data or []:
+                _note(r["user_id"], r.get("created_at"))
+        except Exception as e:
+            logger.warning(f"[partners] could not read Paddle purchase dates: {e}")
     g_prices = {(r["marketplace"], r["plan"]): (r["monthly_price_cents"], r["currency"])
                 for r in db.table("global_plan_pricing").select("marketplace,plan,monthly_price_cents,currency").execute().data or []}
-    out = summarize(partners, attrs, profiles, g_accounts, g_prices, reds)
+    out = summarize(partners, attrs, profiles, g_accounts, g_prices, reds, pay_times)
     for p in out["partners"]:
         p["link"] = _link(p["code"])
     return out
