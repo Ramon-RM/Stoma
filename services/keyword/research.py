@@ -256,7 +256,7 @@ def _lookup_cache_stats(keyword: str, platform: Platform) -> tuple[int, Optional
 
         res = (
             db.table("product_cache")
-            .select("price, opportunity_score, competition_level, est_monthly_revenue, review_count")
+            .select("price, opportunity_score, competition_level, est_monthly_revenue, review_count, bsr, bsr_category")
             .eq("platform", platform.value)
             .or_(or_filter)
             .limit(50)
@@ -276,7 +276,17 @@ def _lookup_cache_stats(keyword: str, platform: Platform) -> tuple[int, Optional
         low, high = levels.count("low"), levels.count("high")
         comp = "low" if low > high else "high" if high > low else ("medium" if levels else "unknown")
 
-        revs = [float(r["est_monthly_revenue"]) for r in rows if r.get("est_monthly_revenue")]
+        revs = []
+        for r in rows:
+            v = r.get("est_monthly_revenue")
+            if not v and r.get("bsr") and r.get("price"):          # row saved without a revenue figure: derive it from its BSR + price
+                try:
+                    from services.product.sales_estimator import estimate_monthly_revenue as _est_rev
+                    v = _est_rev(r["bsr"], r["price"], r.get("bsr_category") or "default")
+                except Exception:
+                    v = None
+            if v:
+                revs.append(float(v))
         revs_n = [int(r["review_count"]) for r in rows if r.get("review_count") is not None]
         revenue_pool = round(sum(revs), 2) if revs else None
         avg_reviews = round(sum(revs_n) / len(revs_n)) if revs_n else None
@@ -464,7 +474,7 @@ async def research_keywords(seed_keyword: str, platform: Platform, user_id: str)
     asin_mode = is_asin(raw)
     seed = raw.upper() if asin_mode else raw.lower()
     return await cached_keyword_search(
-        key=make_key("kw", "IN", platform.value, "base", seed),
+        key=make_key("kw2", "IN", platform.value, "base", seed),
         compute=lambda: research_keywords_uncached(seed_keyword, platform, user_id),
         write_history=lambda n: _write_history(user_id, seed, platform, n),
         response_cls=KeywordSearchResponse,
@@ -477,7 +487,7 @@ async def research_keywords_expanded(seed_keyword: str, platform: Platform, user
     asin_mode = is_asin(raw)
     seed = raw.upper() if asin_mode else raw.lower()
     return await cached_keyword_search(
-        key=make_key("kw", "IN", platform.value, "expand", seed),
+        key=make_key("kw2", "IN", platform.value, "expand", seed),
         compute=lambda: research_keywords_expanded_uncached(seed_keyword, platform, user_id),
         write_history=lambda n: _write_history(user_id, seed, platform, n),
         response_cls=KeywordSearchResponse,

@@ -89,15 +89,34 @@ def source_key(row: dict) -> str:
     return f"site: {host}" if host else "direct / unknown"
 
 
-def summarize(partners, attributions, profiles, g_accounts, g_prices):
+def _ts(v):
+    """ISO string -> aware datetime, or None."""
+    from datetime import datetime, timezone
+    if not v:
+        return None
+    try:
+        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+def summarize(partners, attributions, profiles, g_accounts, g_prices, redemptions=None):
     """
     PURE. Builds everything the dashboard shows.
-      profiles   : {user_id: {"email","plan","created_at"}}
-      g_accounts : {user_id: {"marketplace","plan"}}
-      g_prices   : {(marketplace, plan): (monthly_price_cents, currency)}
-    "Paid" = has an India plan OR a US/UK plan right now. Plans you gave by hand in the admin panel count too.
-    Revenue is an ESTIMATE from monthly list prices (3-month passes and discounts are not modelled).
+      profiles    : {user_id: {"email","plan","created_at"}}
+      g_accounts  : {user_id: {"marketplace","plan"}}
+      g_prices    : {(marketplace, plan): (monthly_price_cents, currency)}
+      redemptions : [{"user_id","code","market","credits","applied","created_at"}]   (coupon_redemptions)
+
+    Two different things are counted separately:
+      SIGNUP  = the person arrived through the partner's LINK (and the account is newer than the partner).
+      REDEEM  = the person typed the partner's CODE in billing (any account, old or new).
+    "Paid" = has an India plan OR a US/UK plan right now. Revenue is an ESTIMATE from monthly list prices.
     """
+    redemptions = redemptions or []
+    partner_created = {p["code"]: _ts(p.get("created_at")) for p in partners}
+
     def user_money(uid: str):
         p = profiles.get(uid) or {}
         out = {}
@@ -110,45 +129,89 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices):
             out[cur] = out.get(cur, 0) + cents / 100
         return out
 
-    by_code, sources, recent = {}, {}, []
+    def is_link_signup(a) -> bool:
+        """A real link signup: has a partner code, was not created by a coupon, and the account is not older than the partner."""
+        if not a.get("ref_code") or a.get("utm_source") == "coupon":
+            return False
+        made = _ts((profiles.get(a["user_id"]) or {}).get("created_at"))
+        since = partner_created.get(a["ref_code"])
+        return not (made and since and made < since)       # an account that existed before the link did cannot have used it
+
+    def fresh():
+        return {"signups": 0, "signups_paid": 0, "redeems": 0, "redeems_paid": 0, "pending": 0,
+                "credits_given": 0, "users": {}}
+
+    by_code, sources, recent, recent_redeems = {}, {}, [], []
     for a in attributions:
         uid = a["user_id"]
         money = user_money(uid)
         paid = bool(money)
-        key = source_key(a)
+        link = is_link_signup(a)
+        row = a if link or not a.get("ref_code") else {**a, "ref_code": None}   # a coupon / pre-partner row is not a partner signup
+        if a.get("utm_source") == "coupon":
+            row = {**row, "utm_source": None}
+        key = source_key(row)
         s = sources.setdefault(key, {"source": key, "signups": 0, "paid": 0})
         s["signups"] += 1
         s["paid"] += paid
-        if a.get("ref_code"):
-            c = by_code.setdefault(a["ref_code"], {"signups": 0, "paid": 0, "mrr": {}})
+        if link:
+            c = by_code.setdefault(a["ref_code"], fresh())
             c["signups"] += 1
-            c["paid"] += paid
-            for cur, amt in money.items():
-                c["mrr"][cur] = round(c["mrr"].get(cur, 0) + amt, 2)
+            c["signups_paid"] += paid
+            c["users"][uid] = money
         recent.append({
             "email": (profiles.get(uid) or {}).get("email"), "source": key, "paid": paid,
             "plan": (profiles.get(uid) or {}).get("plan") if (profiles.get(uid) or {}).get("plan") != "starter" else None,
             "global_plan": (g_accounts.get(uid) or {}).get("plan"), "created_at": a.get("created_at"),
         })
 
-    rows = []
-    for p in partners:
-        st = by_code.get(p["code"], {"signups": 0, "paid": 0, "mrr": {}})
-        pct = float(p.get("commission_pct") or 0)
-        rows.append({**p, "signups": st["signups"], "paid": st["paid"], "mrr": st["mrr"],
-                     "commission_est": {cur: round(v * pct / 100, 2) for cur, v in st["mrr"].items()}})
-    rows.sort(key=lambda r: (r["paid"], r["signups"]), reverse=True)
-    recent.sort(key=lambda r: r["created_at"] or "", reverse=True)
+    for r in redemptions:
+        uid, code = r["user_id"], r["code"]
+        money = user_money(uid)
+        paid = bool(money)
+        c = by_code.setdefault(code, fresh())
+        c["redeems"] += 1
+        c["redeems_paid"] += paid
+        if r.get("applied"):
+            c["credits_given"] += int(r.get("credits") or 0)
+        else:
+            c["pending"] += 1
+        c["users"][uid] = money                              # same person via link AND code is counted once for revenue
+        recent_redeems.append({
+            "email": (profiles.get(uid) or {}).get("email"), "code": code, "market": r.get("market"),
+            "credits": r.get("credits"), "applied": bool(r.get("applied")), "paid": paid,
+            "plan": (profiles.get(uid) or {}).get("plan") if (profiles.get(uid) or {}).get("plan") != "starter" else None,
+            "global_plan": (g_accounts.get(uid) or {}).get("plan"), "created_at": r.get("created_at"),
+        })
 
-    total_mrr = {}
-    for r in rows:
-        for cur, v in r["mrr"].items():
+    rows, total_mrr, all_users = [], {}, {}
+    for p in partners:
+        st = by_code.get(p["code"]) or fresh()
+        mrr = {}
+        for money in st["users"].values():
+            for cur, amt in money.items():
+                mrr[cur] = round(mrr.get(cur, 0) + amt, 2)
+        pct = float(p.get("commission_pct") or 0)
+        paid_users = sum(1 for m in st["users"].values() if m)
+        reach = len(st["users"])
+        rows.append({**p, "signups": st["signups"], "paid": st["signups_paid"],
+                     "redeems": st["redeems"], "redeems_paid": st["redeems_paid"], "pending": st["pending"],
+                     "credits_given": st["credits_given"], "people": reach, "people_paid": paid_users,
+                     "mrr": mrr, "commission_est": {cur: round(v * pct / 100, 2) for cur, v in mrr.items()}})
+        for cur, v in mrr.items():
             total_mrr[cur] = round(total_mrr.get(cur, 0) + v, 2)
+        all_users.update(st["users"])
+    rows.sort(key=lambda r: (r["people_paid"], r["people"]), reverse=True)
+    recent.sort(key=lambda r: r["created_at"] or "", reverse=True)
+    recent_redeems.sort(key=lambda r: r["created_at"] or "", reverse=True)
     return {
         "partners": rows,
         "sources": sorted(sources.values(), key=lambda s: (s["paid"], s["signups"]), reverse=True),
         "recent": recent[:60],
+        "redeems": recent_redeems[:60],
         "totals": {"attributed_signups": len(attributions), "paid": sum(s["paid"] for s in sources.values()),
+                   "link_signups": sum(r["signups"] for r in rows), "code_redeems": sum(r["redeems"] for r in rows),
+                   "people": len(all_users), "people_paid": sum(1 for m in all_users.values() if m),
                    "partner_mrr": total_mrr},
     }
 
@@ -223,6 +286,12 @@ class RedeemBody(BaseModel):
     market: Market = "IN"
 
 
+@public_router.get("/version")
+def redeem_version():
+    """Open /attribution/version in a browser: if you see this JSON, the server is running the paid-only rule."""
+    return {"redeem_rule": "paid-only-v2", "india": "verified Razorpay subscription", "us_uk": "Paddle purchase"}
+
+
 @public_router.post("/redeem")
 def redeem(body: RedeemBody, current_user: dict = Depends(get_current_user)):
     """Bonus credits, once per user. The credits go to the market the user is looking at."""
@@ -248,12 +317,7 @@ def redeem(body: RedeemBody, current_user: dict = Depends(get_current_user)):
             db.table("coupon_redemptions").delete().eq("user_id", uid).execute()   # let them retry
             raise
 
-    # a coupon also tells us where the user came from, if nothing else did
-    cur = db.table("signup_attribution").select("ref_code").eq("user_id", uid).limit(1).execute().data
-    if not cur:
-        db.table("signup_attribution").insert({"user_id": uid, "ref_code": code, "utm_source": "coupon"}).execute()
-    elif not cur[0].get("ref_code"):
-        db.table("signup_attribution").update({"ref_code": code}).eq("user_id", uid).execute()
+    # NOTE: a redeemed code is recorded in coupon_redemptions only. It is NOT a signup, so signup_attribution is left alone.
     logger.info(f"[partners] coupon {code} redeemed by {uid} (+{bonus} {body.market}, applied={has_global})")
     if not has_global:
         return {"ok": True, "pending": True, "credits_added": 0,
@@ -330,7 +394,8 @@ def partners_data(_: None = Depends(require_admin)):
     db = get_service_client()
     partners = _fetch_all("partners", "id,code,name,kind,contact,commission_pct,bonus_credits,is_active,notes,created_at")
     attrs = _fetch_all("signup_attribution", "user_id,ref_code,utm_source,utm_medium,utm_campaign,referrer,created_at")
-    ids = [a["user_id"] for a in attrs]
+    reds = _fetch_all("coupon_redemptions", "user_id,code,market,credits,applied,created_at")
+    ids = list({x["user_id"] for x in attrs} | {x["user_id"] for x in reds})
     profiles, g_accounts = {}, {}
     for chunk in _chunks(ids, 150):
         for r in db.table("profiles").select("id,email,plan,created_at").in_("id", chunk).execute().data or []:
@@ -339,7 +404,7 @@ def partners_data(_: None = Depends(require_admin)):
             g_accounts[r["user_id"]] = r
     g_prices = {(r["marketplace"], r["plan"]): (r["monthly_price_cents"], r["currency"])
                 for r in db.table("global_plan_pricing").select("marketplace,plan,monthly_price_cents,currency").execute().data or []}
-    out = summarize(partners, attrs, profiles, g_accounts, g_prices)
+    out = summarize(partners, attrs, profiles, g_accounts, g_prices, reds)
     for p in out["partners"]:
         p["link"] = _link(p["code"])
     return out

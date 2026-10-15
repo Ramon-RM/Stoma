@@ -169,7 +169,7 @@ async def research_global_keywords_expanded(seed_keyword: str, marketplace: Mark
     asin_mode = is_asin(raw)
     seed = raw.upper() if asin_mode else raw.lower()
     return await cached_keyword_search(
-        key=make_key("kw", marketplace.value, "expand", seed),
+        key=make_key("kw2", marketplace.value, "expand", seed),
         compute=lambda: research_global_keywords_expanded_uncached(seed_keyword, marketplace, user_id),
         write_history=lambda n: _write_history(user_id, seed, marketplace, n),
         response_cls=KeywordSearchResponse,
