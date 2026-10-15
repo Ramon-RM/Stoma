@@ -246,8 +246,8 @@ def extract_keyword_phrases(title: str, bullets: list[str], brand: Optional[str]
 
 def _build_metrics(keyword: str, marketplace: Marketplace) -> KeywordMetrics:
     word_count = len(keyword.split())
-    matching, avg_price, avg_score, comp = _lookup_cache_stats(keyword, marketplace)
-    volume = estimate_search_volume(keyword, matching if matching else 100)
+    matching, avg_price, avg_score, comp, revenue_pool, avg_reviews = _lookup_cache_stats(keyword, marketplace)
+    volume = 0   # no real search-volume source: the old placeholder (always ~750) is removed
 
     return KeywordMetrics(
         keyword=keyword,
@@ -257,15 +257,17 @@ def _build_metrics(keyword: str, marketplace: Marketplace) -> KeywordMetrics:
         matching_products=matching,
         avg_price=avg_price,
         avg_opportunity_score=avg_score,
+        revenue_pool=revenue_pool,
+        avg_reviews=avg_reviews,
     )
 
 
 def _sort_keywords(keywords: list[KeywordMetrics]) -> list[KeywordMetrics]:
     """Same ordering rule as India's version — real cache-backed rows first, then by volume."""
-    return sorted(keywords, key=lambda k: (k.matching_products > 0, k.estimated_search_volume), reverse=True)
+    return sorted(keywords, key=lambda k: (k.matching_products > 0, k.avg_opportunity_score or 0, k.revenue_pool or 0), reverse=True)
 
 
-def _lookup_cache_stats(keyword: str, marketplace: Marketplace) -> tuple[int, Optional[float], Optional[float], str]:
+def _lookup_cache_stats(keyword: str, marketplace: Marketplace) -> tuple[int, Optional[float], Optional[float], str, Optional[float], Optional[int]]:
     """
     Same word-level OR matching as India's version (see research.py's
     docstring for why a whole-phrase match doesn't work in practice) —
@@ -282,7 +284,7 @@ def _lookup_cache_stats(keyword: str, marketplace: Marketplace) -> tuple[int, Op
 
         res = (
             db.table("global_product_cache")
-            .select("price, opportunity_score, competition_level")
+            .select("price, opportunity_score, competition_level, est_monthly_revenue, review_count")
             .eq("marketplace", marketplace.value)
             .or_(or_filter)
             .limit(50)
@@ -290,7 +292,7 @@ def _lookup_cache_stats(keyword: str, marketplace: Marketplace) -> tuple[int, Op
         )
         rows = res.data or []
         if not rows:
-            return 0, None, None, "unknown"
+            return 0, None, None, "unknown", None, None
 
         prices = [r["price"] for r in rows if r.get("price")]
         scores = [r["opportunity_score"] for r in rows if r.get("opportunity_score")]
@@ -302,11 +304,16 @@ def _lookup_cache_stats(keyword: str, marketplace: Marketplace) -> tuple[int, Op
         low, high = levels.count("low"), levels.count("high")
         comp = "low" if low > high else "high" if high > low else ("medium" if levels else "unknown")
 
-        return len(rows), avg_price, avg_score, comp
+        revs = [float(r["est_monthly_revenue"]) for r in rows if r.get("est_monthly_revenue")]
+        revs_n = [int(r["review_count"]) for r in rows if r.get("review_count") is not None]
+        revenue_pool = round(sum(revs), 2) if revs else None
+        avg_reviews = round(sum(revs_n) / len(revs_n)) if revs_n else None
+
+        return len(rows), avg_price, avg_score, comp, revenue_pool, avg_reviews
 
     except Exception as e:
         logger.warning(f"[global] Cache stats lookup failed for '{keyword}' [{marketplace.value}]: {e}")
-        return 0, None, None, "unknown"
+        return 0, None, None, "unknown", None, None
 
 
 def _write_history(user_id: str, seed: str, marketplace: Marketplace, result_count: int) -> None:

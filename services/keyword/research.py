@@ -205,8 +205,8 @@ def _extract_keyword_phrases(title: str, bullets: list[str], brand: Optional[str
 
 def _build_metrics(keyword: str, platform: Platform) -> KeywordMetrics:
     word_count = len(keyword.split())
-    matching, avg_price, avg_score, comp = _lookup_cache_stats(keyword, platform)
-    volume = estimate_search_volume(keyword, matching if matching else 100)
+    matching, avg_price, avg_score, comp, revenue_pool, avg_reviews = _lookup_cache_stats(keyword, platform)
+    volume = 0   # no real search-volume source: the old placeholder (always ~750) is removed
 
     return KeywordMetrics(
         keyword=keyword,
@@ -216,6 +216,8 @@ def _build_metrics(keyword: str, platform: Platform) -> KeywordMetrics:
         matching_products=matching,
         avg_price=avg_price,
         avg_opportunity_score=avg_score,
+        revenue_pool=revenue_pool,
+        avg_reviews=avg_reviews,
     )
 
 def _sort_keywords(keywords: list[KeywordMetrics]) -> list[KeywordMetrics]:
@@ -226,10 +228,10 @@ def _sort_keywords(keywords: list[KeywordMetrics]) -> list[KeywordMetrics]:
     actually have something useful in them. Within each group, highest
     estimated volume first.
     """
-    return sorted(keywords, key=lambda k: (k.matching_products > 0, k.estimated_search_volume), reverse=True)
+    return sorted(keywords, key=lambda k: (k.matching_products > 0, k.avg_opportunity_score or 0, k.revenue_pool or 0), reverse=True)
 
 
-def _lookup_cache_stats(keyword: str, platform: Platform) -> tuple[int, Optional[float], Optional[float], str]:
+def _lookup_cache_stats(keyword: str, platform: Platform) -> tuple[int, Optional[float], Optional[float], str, Optional[float], Optional[int]]:
     """
     Looks up product_cache for products related to this keyword.
 
@@ -254,7 +256,7 @@ def _lookup_cache_stats(keyword: str, platform: Platform) -> tuple[int, Optional
 
         res = (
             db.table("product_cache")
-            .select("price, opportunity_score, competition_level")
+            .select("price, opportunity_score, competition_level, est_monthly_revenue, review_count")
             .eq("platform", platform.value)
             .or_(or_filter)
             .limit(50)
@@ -262,7 +264,7 @@ def _lookup_cache_stats(keyword: str, platform: Platform) -> tuple[int, Optional
         )
         rows = res.data or []
         if not rows:
-            return 0, None, None, "unknown"
+            return 0, None, None, "unknown", None, None
 
         prices = [r["price"] for r in rows if r.get("price")]
         scores = [r["opportunity_score"] for r in rows if r.get("opportunity_score")]
@@ -274,11 +276,16 @@ def _lookup_cache_stats(keyword: str, platform: Platform) -> tuple[int, Optional
         low, high = levels.count("low"), levels.count("high")
         comp = "low" if low > high else "high" if high > low else ("medium" if levels else "unknown")
 
-        return len(rows), avg_price, avg_score, comp
+        revs = [float(r["est_monthly_revenue"]) for r in rows if r.get("est_monthly_revenue")]
+        revs_n = [int(r["review_count"]) for r in rows if r.get("review_count") is not None]
+        revenue_pool = round(sum(revs), 2) if revs else None
+        avg_reviews = round(sum(revs_n) / len(revs_n)) if revs_n else None
+
+        return len(rows), avg_price, avg_score, comp, revenue_pool, avg_reviews
 
     except Exception as e:
         logger.warning(f"Cache stats lookup failed for '{keyword}': {e}")
-        return 0, None, None, "unknown"
+        return 0, None, None, "unknown", None, None
 
 
 def _write_history(user_id: str, seed: str, platform: Platform, result_count: int) -> None:

@@ -10,6 +10,7 @@ ReviewSummary) directly by import — those are pure data shapes with
 nothing India-specific baked in, so only the orchestration logic needed
 duplicating, not the models.
 """
+import asyncio
 from services.cache.redis_cache import cached_call, make_key, TTL_PRODUCT_SEARCH
 from datetime import datetime, timezone
 from typing import Optional
@@ -39,12 +40,7 @@ async def search_global_products(request: ProductSearchRequest, marketplace: Mar
             return _fetch_products_from_cache(cached["asins"], marketplace)
 
         logger.info(f"[global] Cache MISS for '{keyword}' [{marketplace.value}] — scraping now")
-        html = await scrape_global_amazon_search(keyword, marketplace, request.page)
-        if not html:
-            logger.error(f"[global] scrape returned None [{marketplace.value}]")
-            return []
-
-        raw_products = parse_search_results(html, marketplace)
+        raw_products = await _scrape_many_pages(keyword, marketplace)
         if not raw_products:
             logger.error(f"[global] 0 products for '{keyword}' [{marketplace.value}]")
             return []
@@ -57,7 +53,7 @@ async def search_global_products(request: ProductSearchRequest, marketplace: Mar
         _write_search_cache(keyword, marketplace, request.category, asins, len(enriched))
         return enriched
 
-    redis_key = make_key("search", marketplace.value, keyword, request.category or "-", request.page)
+    redis_key = make_key("search3", marketplace.value, keyword, request.category or "-")
     products = await cached_call(redis_key, TTL_PRODUCT_SEARCH, _load_products)
 
     if not products:
@@ -65,7 +61,7 @@ async def search_global_products(request: ProductSearchRequest, marketplace: Mar
 
     products = _apply_filters(products, request)
 
-    page_size     = 20
+    page_size     = 100   # the dashboard pages through the list itself (20 per page)
     start         = (request.page - 1) * page_size
     page_products = products[start: start + page_size]
 
@@ -79,6 +75,32 @@ async def search_global_products(request: ProductSearchRequest, marketplace: Mar
         total_pages=max(1, -(-len(products) // page_size)),
         credits_used=5,
     )
+
+
+SEARCH_PAGES = 3   # Amazon shows ~16-22 organic products per page; 3 pages gives ~50-60
+
+
+async def _scrape_one_page(keyword, marketplace, pg):
+    html = await scrape_global_amazon_search(keyword, marketplace, pg)
+    return parse_search_results(html, marketplace) if html else []
+
+
+async def _scrape_many_pages(keyword, marketplace):
+    """Scrape result pages 1..SEARCH_PAGES at once, merge, and drop duplicate ASINs."""
+    results = await asyncio.gather(
+        *[_scrape_one_page(keyword, marketplace, pg) for pg in range(1, SEARCH_PAGES + 1)],
+        return_exceptions=True,
+    )
+    merged, seen = [], set()
+    for r in results:
+        if isinstance(r, Exception) or not r:
+            continue
+        for p in r:
+            a = p.get("asin")
+            if a and a not in seen:
+                seen.add(a)
+                merged.append(p)
+    return merged
 
 
 async def get_global_product_detail(asin: str, marketplace: Marketplace) -> Optional[ProductDetail]:

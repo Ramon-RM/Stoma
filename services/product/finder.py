@@ -5,6 +5,7 @@ Orchestrates the full product search flow.
 Now includes estimated monthly sales + revenue in every result.
 """
 
+import asyncio
 from services.cache.redis_cache import cached_call, make_key, TTL_PRODUCT_SEARCH
 from datetime import datetime, timezone
 from typing import Optional
@@ -15,7 +16,7 @@ from services.scraper.brightdata_client import (
 )
 from services.scraper.amazon_scraper import parse_search_results, parse_product_page
 from services.scraper.flipkart_scraper import (
-    parse_search_results as parse_flipkart_search, 
+    parse_search_results as parse_flipkart_search,
     parse_product_page as parse_flipkart_product
 )
 from services.product.scorer import score_and_rank, compute_opportunity_score
@@ -42,7 +43,7 @@ async def search_products(request: ProductSearchRequest) -> ProductSearchRespons
             return _fetch_products_from_cache(cached["asins"], platform)
 
         logger.info(f"Cache MISS for '{keyword}' — scraping now")
-        raw_products = await _scrape_search(keyword, platform, request.page)
+        raw_products = await _scrape_many_pages(keyword, platform)
         logger.info(f"Scrape returned {len(raw_products)} raw products")
 
         if not raw_products:
@@ -57,7 +58,7 @@ async def search_products(request: ProductSearchRequest) -> ProductSearchRespons
         _write_search_cache(keyword, platform, request.category, asins, len(enriched))
         return enriched
 
-    redis_key = make_key("search", platform.value, keyword, request.category or "-", request.page)
+    redis_key = make_key("search3", platform.value, keyword, request.category or "-")
     products = await cached_call(redis_key, TTL_PRODUCT_SEARCH, _load_products)
 
     if not products:
@@ -65,7 +66,7 @@ async def search_products(request: ProductSearchRequest) -> ProductSearchRespons
 
     products = _apply_filters(products, request)
 
-    page_size     = 20
+    page_size     = 100   # the dashboard pages through the list itself (20 per page)
     start         = (request.page - 1) * page_size
     page_products = products[start: start + page_size]
 
@@ -95,10 +96,10 @@ async def get_product_detail(asin: str, platform: Platform) -> Optional[ProductD
         if not html:
             return None
         raw = parse_product_page(html, asin)
-        
+ 
     elif platform == Platform.FLIPKART:
         # Note: Make sure scrape_flipkart_product is imported from brightdata_client at the top of this file!
-        html = await scrape_flipkart_product(asin) 
+        html = await scrape_flipkart_product(asin)
         if not html:
             return None
         raw = parse_flipkart_product(html, asin)
@@ -237,6 +238,27 @@ def _write_product_cache(products, platform):
         logger.warning(f"Product cache write failed (non-fatal): {e}")
 
 
+SEARCH_PAGES = 3   # Amazon shows ~16-22 organic products per page; 3 pages gives ~50-60
+
+
+async def _scrape_many_pages(keyword, platform):
+    """Scrape result pages 1..SEARCH_PAGES at once, merge, and drop duplicate ASINs."""
+    results = await asyncio.gather(
+        *[_scrape_search(keyword, platform, pg) for pg in range(1, SEARCH_PAGES + 1)],
+        return_exceptions=True,
+    )
+    merged, seen = [], set()
+    for r in results:
+        if isinstance(r, Exception) or not r:
+            continue
+        for p in r:
+            a = p.get("asin")
+            if a and a not in seen:
+                seen.add(a)
+                merged.append(p)
+    return merged
+
+
 async def _scrape_search(keyword, platform, page):
     if platform == Platform.AMAZON:
         html = await scrape_amazon_search(keyword, page)
@@ -245,7 +267,7 @@ async def _scrape_search(keyword, platform, page):
             return []
         logger.info(f"Got HTML from Amazon, length={len(html)}")
         return parse_search_results(html)
-        
+ 
     elif platform == Platform.FLIPKART:
         html = await scrape_flipkart_search(keyword, page)
         if not html:

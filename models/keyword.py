@@ -22,6 +22,8 @@ class KeywordMetrics(BaseModel):
     matching_products: int
     avg_price: Optional[float] = None
     avg_opportunity_score: Optional[float] = None
+    revenue_pool: Optional[float] = None      # sum of est. monthly revenue of matching cached products
+    avg_reviews: Optional[int] = None         # avg review count of matching cached products
 
 
 class KeywordSearchResponse(BaseModel):
