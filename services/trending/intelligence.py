@@ -139,7 +139,7 @@ async def answer_trending_query(user_id: str, question: str, category_filter: Op
 
 async def _plan_query(question: str, category_filter: Optional[str]) -> Optional[dict]:
     system_prompt = (
-        "You are Stoma's Amazon India market analyst. A seller asks ANYTHING about "
+        "You are Sellsi's Amazon India market analyst. A seller asks ANYTHING about "
         "products, trends, or categories — could be about seasons/festivals, price "
         "budgets, specific product types, colours, or general 'what's popular' "
         "questions. Extract what they actually want. Today is " + date.today().isoformat() + ". "

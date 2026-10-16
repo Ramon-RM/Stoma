@@ -109,7 +109,10 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
       g_prices    : {(marketplace, plan): (monthly_price_cents, currency)}
       redemptions : [{"user_id","code","market","credits","applied","created_at"}]   (coupon_redemptions)
 
-    Two different things are counted separately:
+    Conversion, revenue and commission count only people the partner really converted:
+      - someone who came through the LINK and paid, or
+      - someone who paid AFTER entering the CODE (a plan bought before the code was entered does not count).
+Two different things are counted separately:
       SIGNUP  = the person arrived through the partner's LINK (and the account is newer than the partner).
       REDEEM  = the person typed the partner's CODE in billing (any account, old or new).
     "Paid" = has an India plan OR a US/UK plan right now. Revenue is an ESTIMATE from monthly list prices.
@@ -140,7 +143,7 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
 
     def fresh():
         return {"signups": 0, "signups_paid": 0, "redeems": 0, "redeems_paid": 0, "pending": 0,
-                "credits_given": 0, "paid_before": 0, "paid_after": 0, "paid_unknown": 0, "users": {}}
+                "credits_given": 0, "paid_before": 0, "paid_after": 0, "paid_unknown": 0, "users": {}, "converted": {}}
 
     by_code, sources, recent, recent_redeems = {}, {}, [], []
     for a in attributions:
@@ -160,6 +163,8 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
             c["signups"] += 1
             c["signups_paid"] += paid
             c["users"][uid] = money
+            if paid:
+                c["converted"][uid] = money            # came through the link and paid: the link earned it
         recent.append({
             "email": (profiles.get(uid) or {}).get("email"), "source": key, "paid": paid,
             "plan": (profiles.get(uid) or {}).get("plan") if (profiles.get(uid) or {}).get("plan") != "starter" else None,
@@ -182,7 +187,9 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
             c["credits_given"] += int(r.get("credits") or 0)
         else:
             c["pending"] += 1
-        c["users"][uid] = money                              # same person via link AND code is counted once for revenue
+        c["users"][uid] = money                              # same person via link AND code is counted once
+        if timing == "after":
+            c["converted"][uid] = money                      # paid AFTER typing the code: the code earned it
         recent_redeems.append({
             "email": (profiles.get(uid) or {}).get("email"), "code": code, "market": r.get("market"),
             "credits": r.get("credits"), "applied": bool(r.get("applied")), "paid": paid, "paid_timing": timing,
@@ -190,15 +197,15 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
             "global_plan": (g_accounts.get(uid) or {}).get("plan"), "created_at": r.get("created_at"),
         })
 
-    rows, total_mrr, all_users = [], {}, {}
+    rows, total_mrr, all_users, all_converted = [], {}, {}, {}
     for p in partners:
         st = by_code.get(p["code"]) or fresh()
         mrr = {}
-        for money in st["users"].values():
+        for money in st["converted"].values():           # revenue and commission only from people the partner really converted
             for cur, amt in money.items():
                 mrr[cur] = round(mrr.get(cur, 0) + amt, 2)
         pct = float(p.get("commission_pct") or 0)
-        paid_users = sum(1 for m in st["users"].values() if m)
+        paid_users = len(st["converted"])
         reach = len(st["users"])
         rows.append({**p, "signups": st["signups"], "paid": st["signups_paid"],
                      "redeems": st["redeems"], "redeems_paid": st["redeems_paid"], "pending": st["pending"],
@@ -208,6 +215,7 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
         for cur, v in mrr.items():
             total_mrr[cur] = round(total_mrr.get(cur, 0) + v, 2)
         all_users.update(st["users"])
+        all_converted.update(st["converted"])
     rows.sort(key=lambda r: (r["people_paid"], r["people"]), reverse=True)
     recent.sort(key=lambda r: r["created_at"] or "", reverse=True)
     recent_redeems.sort(key=lambda r: r["created_at"] or "", reverse=True)
@@ -218,7 +226,7 @@ def summarize(partners, attributions, profiles, g_accounts, g_prices, redemption
         "redeems": recent_redeems[:60],
         "totals": {"attributed_signups": len(attributions), "paid": sum(s["paid"] for s in sources.values()),
                    "link_signups": sum(r["signups"] for r in rows), "code_redeems": sum(r["redeems"] for r in rows),
-                   "people": len(all_users), "people_paid": sum(1 for m in all_users.values() if m),
+                   "people": len(all_users), "people_paid": len(all_converted),
                    "partner_mrr": total_mrr},
     }
 
