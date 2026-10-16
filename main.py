@@ -15,6 +15,7 @@ from routes import auth, product_finder, billing, competitor, margin, goldmine, 
 from logs.logger import get_logger
 from routes import admin
 from routes import partners
+from routes import pro_intel
 
 logger = get_logger(__name__)
 
@@ -53,6 +54,7 @@ app.include_router(scale_intel.router)
 app.include_router(admin.router)
 app.include_router(partners.public_router)
 app.include_router(partners.admin_router)
+app.include_router(pro_intel.router)
 
 @app.get("/health", tags=["system"])
 def health():
