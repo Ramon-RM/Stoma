@@ -13,7 +13,7 @@ ADMIN (needs the admin token from /admin/login, same as the admin panel)
   POST /admin/partners/create      make a new partner link/code
   POST /admin/partners/toggle      switch a partner on or off
 
-One partner `code` is BOTH the referral link (https://sellsi.site/?ref=CODE) and the coupon code.
+One partner `code` is BOTH the referral link (https://sellsi.site/r/CODE, redirects to /?ref=CODE) and the coupon code.
 
 Optional env var:  FRONTEND_URL   (default https://sellsi.site), used to build the links.
 """
@@ -237,7 +237,12 @@ def _frontend_url() -> str:
 
 
 def _link(code: str) -> str:
-    return f"{_frontend_url()}/?ref={code}"
+    """Short, clean link. PARTNER_SUBDOMAINS=1 -> https://cherry01.sellsi.site (needs wildcard DNS + proxy.ts),
+    otherwise https://sellsi.site/r/CHERRY01 (works with just proxy.ts). Both redirect to /?ref=CODE."""
+    if os.getenv("PARTNER_SUBDOMAINS") == "1":
+        host = _frontend_url().split("://", 1)[-1].removeprefix("www.")
+        return f"https://{code.lower()}.{host}"
+    return f"{_frontend_url()}/r/{code}"
 
 
 def _fetch_all(table: str, columns: str) -> list:
@@ -447,6 +452,8 @@ class PartnerIn(BaseModel):
     code: Optional[str] = None
     contact: Optional[str] = Field(default=None, max_length=120)
     commission_pct: float = Field(default=0, ge=0, le=100)
+    first_pct: Optional[float] = Field(default=None, ge=0, le=100)       # first payment, default 30 (env)
+    recurring_pct: Optional[float] = Field(default=None, ge=0, le=100)   # every later payment, default 10 (env)
     bonus_credits: int = Field(default=0, ge=0, le=5000)
     notes: Optional[str] = Field(default=None, max_length=300)
 
@@ -463,10 +470,15 @@ def partner_create(body: PartnerIn, _: None = Depends(require_admin)):
             raise HTTPException(status_code=409, detail=f"{code} already exists.")
     else:
         code = make_code(body.kind, body.name, taken)
-    db.table("partners").insert({
+    row = {
         "code": code, "name": body.name.strip(), "kind": body.kind, "contact": clean(body.contact, 120),
         "commission_pct": body.commission_pct, "bonus_credits": body.bonus_credits, "notes": clean(body.notes, 300),
-    }).execute()
+    }
+    if body.first_pct is not None:
+        row["first_pct"] = body.first_pct            # needs commission.sql (adds the two columns)
+    if body.recurring_pct is not None:
+        row["recurring_pct"] = body.recurring_pct
+    db.table("partners").insert(row).execute()
     logger.info(f"[partners] created {code} ({body.kind})")
     return {"ok": True, "code": code, "link": _link(code), "message": f"Created {code}"}
 
