@@ -107,6 +107,10 @@ async def get_product_detail(asin: str, platform: Platform) -> Optional[ProductD
     if not raw:
         return None
 
+    if not raw.get("best_seller_colors"):
+        from services.product.colour_share import parse_colour_share
+        raw["best_seller_colors"] = parse_colour_share(html)
+
     score, level = compute_opportunity_score(raw)
     raw["opportunity_score"]  = score
     raw["competition_level"]  = level
