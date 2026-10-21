@@ -158,6 +158,10 @@ def get_watchlist(user_id: str) -> WatchlistResponse:
         for p in (cache_res.data or []):
             cache_map[f"{p['asin']}_{p['platform']}"] = p
 
+    # Latest real reading per product. The watchlist's last_known_* columns are only refreshed by some
+    # paths, so a snapshot saved by another job (e.g. the daily one) could leave "current price" stale.
+    live = _latest_readings(db, asins)
+
     # Fetch unread alert counts
     alert_counts = {}
     if asins:
@@ -185,11 +189,11 @@ def get_watchlist(user_id: str) -> WatchlistResponse:
             brand=cache.get("brand"),
             image_url=cache.get("image_url"),
             nickname=raw.get("nickname"),
-            current_price=raw.get("last_known_price") or 0,
-            current_bsr=raw.get("last_known_bsr"),
-            current_rating=raw.get("last_known_rating") or 0,
-            current_review_count=raw.get("last_known_review_count") or 0,
-            in_stock=raw.get("last_known_in_stock", True),
+            current_price=live.get(asin, {}).get("price") or raw.get("last_known_price") or 0,
+            current_bsr=live.get(asin, {}).get("bsr") or raw.get("last_known_bsr"),
+            current_rating=live.get(asin, {}).get("rating") or raw.get("last_known_rating") or 0,
+            current_review_count=live.get(asin, {}).get("review_count") or raw.get("last_known_review_count") or 0,
+            in_stock=live.get(asin, {}).get("in_stock", raw.get("last_known_in_stock", True)),
             price_change_pct=None,
             bsr_change_pct=None,
             review_change=None,
@@ -211,6 +215,29 @@ def get_watchlist(user_id: str) -> WatchlistResponse:
         slots_used=len(items),
         slots_limit=limit,
     )
+
+
+def _latest_readings(db, asins: list) -> dict:
+    """{asin: {price, bsr, rating, review_count, in_stock}} from the newest snapshots.
+    A failed scrape saves price 0 / no rank, so each field takes the newest USABLE value."""
+    out = {}
+    if not asins:
+        return out
+    try:
+        since = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
+        rows = (db.table("competitor_snapshots")
+                .select("asin, scraped_at, price, bsr, rating, review_count, in_stock")
+                .in_("asin", asins).eq("platform", "amazon").gte("scraped_at", since)
+                .order("scraped_at", desc=True).limit(2000).execute().data or [])
+    except Exception as e:
+        logger.warning(f"latest readings failed (using last_known): {e}")
+        return out
+    for r in rows:                                   # newest first
+        cur = out.setdefault(r["asin"], {"in_stock": r.get("in_stock", True)})
+        for k in ("price", "bsr", "rating", "review_count"):
+            if k not in cur and r.get(k):
+                cur[k] = r[k]
+    return out
 
 
 def get_competitor_detail(user_id: str, asin: str, platform: Platform) -> Optional[CompetitorDetailResponse]:
