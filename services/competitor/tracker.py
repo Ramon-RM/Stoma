@@ -25,7 +25,7 @@ from models.competitor import (
     CompetitorSnapshot
 )
 from logs.logger import get_logger
-from services.competitor.alert_engine import run_alert_check_for_asin
+from services.competitor.alert_engine import run_alert_check_for_asin, backfill_alerts
 from services.scale.listing import record_refresh
 from services.scale.common import latest_snapshot_map, effective_since
 
@@ -274,6 +274,20 @@ def get_competitor_detail(user_id: str, asin: str, platform: Platform) -> Option
         .limit(30)
         .execute()
     )
+    # Alerts are normally created by the daily refresh. If this product has history but no alerts
+    # (older rows, or a refresh path that never ran the check), build them from the real snapshots once.
+    if not alert_res.data and len(snapshots) >= 2:
+        if backfill_alerts(asin, platform, user_id):
+            alert_res = (
+                db.table("alerts")
+                .select("*")
+                .eq("user_id", user_id)
+                .eq("asin", asin)
+                .order("is_read", desc=False)
+                .order("triggered_at", desc=True)
+                .limit(30)
+                .execute()
+            )
     alerts = [
         Alert(
             id=a["id"],
@@ -341,6 +355,11 @@ async def refresh_competitor(user_id: str, asin: str, platform: Platform) -> dic
         "last_known_review_count": product_data.get("review_count", 0),
         "last_known_in_stock":     product_data.get("in_stock", True),
     }).eq("user_id", user_id).eq("asin", asin).execute()
+
+    # A manual refresh used to save the new reading WITHOUT checking it, so the daily run then saw
+    # "no change" and the alert never appeared. Check it now.
+    if platform == Platform.AMAZON:
+        await asyncio.to_thread(run_alert_check_for_asin, asin, platform)
 
     return {
         "asin":         asin,
@@ -531,4 +550,3 @@ async def refresh_all_tracked_products(max_per_run: int = 100) -> dict:
         "alerts_created": alerts_created,
         "total_candidates": len(targets),
     }
-

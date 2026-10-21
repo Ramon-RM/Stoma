@@ -68,11 +68,32 @@ def check_and_create_alerts(
             })
 
         if rows:
-            db.table("alerts").insert(rows).execute()
-            alerts_created += len(rows)
-            logger.info(f"Created {len(rows)} alerts for user={user_id} asin={asin}")
+            n = _insert_alerts(db, rows)
+            alerts_created += n
+            logger.info(f"Created {n}/{len(rows)} alerts for user={user_id} asin={asin}")
 
     return alerts_created
+
+
+def _insert_alerts(db, rows: list) -> int:
+    """
+    Insert alert rows. Never fails silently: the real database error is logged, and if the
+    old_value / new_value columns reject the text ("₹499", "#1,234" in a numeric column),
+    the rows are saved again without them (the message already carries both values).
+    """
+    try:
+        db.table("alerts").insert(rows).execute()
+        return len(rows)
+    except Exception as e:
+        logger.error(f"ALERT INSERT FAILED ({len(rows)} rows): {e}")
+    try:
+        slim = [{k: v for k, v in r.items() if k not in ("old_value", "new_value")} for r in rows]
+        db.table("alerts").insert(slim).execute()
+        logger.warning("Alerts saved WITHOUT old_value/new_value - check the column types of the alerts table")
+        return len(slim)
+    except Exception as e:
+        logger.error(f"ALERT INSERT FAILED AGAIN (without old/new values): {e}")
+        return 0
 
 
 def _detect_changes(old: dict, new: dict) -> list[dict]:
@@ -234,6 +255,7 @@ def run_alert_check_for_asin(asin: str, platform: Platform) -> int:
         )
         snaps = snap_res.data or []
         if len(snaps) < 2:
+            logger.info(f"Alert check {asin}: only {len(snaps)} snapshot(s), need 2")
             return 0   # Need at least 2 snapshots to compare
 
         new_snap = snaps[0]
@@ -251,8 +273,74 @@ def run_alert_check_for_asin(asin: str, platform: Platform) -> int:
         if not watchlist_rows:
             return 0
 
-        return check_and_create_alerts(asin, platform, old_snap, new_snap, watchlist_rows)
+        n = check_and_create_alerts(asin, platform, old_snap, new_snap, watchlist_rows)
+        logger.info(f"Alert check {asin}: price {old_snap.get('price')}->{new_snap.get('price')} "
+                    f"bsr {old_snap.get('bsr')}->{new_snap.get('bsr')} -> {n} alert(s)")
+        return n
 
     except Exception as e:
         logger.error(f"Alert check failed for {asin}: {e}")
+        return 0
+
+
+def _minute(ts) -> str:
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return str(ts)[:16]
+
+
+def backfill_alerts(asin: str, platform: Platform, user_id: str = None) -> int:
+    """
+    Builds the alerts that SHOULD already exist from the snapshot history (every consecutive pair of
+    snapshots since the user started tracking), skipping any that are already saved. Each alert keeps
+    the time of the snapshot where the change was seen. Safe to run any number of times.
+    """
+    try:
+        db = get_service_client()
+        q = (db.table("competitor_watchlist")
+             .select("user_id, tracking_since, alert_price_change_pct, alert_bsr_change_pct, alert_review_spike, alert_stock_change")
+             .eq("asin", asin).eq("platform", platform.value))
+        if user_id:
+            q = q.eq("user_id", user_id)
+        wls = q.execute().data or []
+        if not wls:
+            return 0
+        snaps = (db.table("competitor_snapshots").select("*").eq("asin", asin).eq("platform", platform.value)
+                 .order("scraped_at", desc=False).limit(500).execute().data or [])
+        if len(snaps) < 2:
+            return 0
+
+        made, now = 0, datetime.now(timezone.utc)
+        for wl in wls:
+            since = _minute(wl.get("tracking_since")) if wl.get("tracking_since") else ""
+            have = {(a["alert_type"], _minute(a["triggered_at"])) for a in (
+                db.table("alerts").select("alert_type, triggered_at").eq("user_id", wl["user_id"]).eq("asin", asin)
+                .execute().data or [])}
+            rows = []
+            for old, new in zip(snaps, snaps[1:]):
+                if since and _minute(new["scraped_at"]) < since:
+                    continue                                   # happened before this user started tracking
+                for change in _detect_changes(old, new):
+                    if not _should_alert_user(wl, change):
+                        continue
+                    key = (change["type"], _minute(new["scraped_at"]))
+                    if key in have:
+                        continue
+                    have.add(key)
+                    age_days = (now - datetime.fromisoformat(str(new["scraped_at"]).replace("Z", "+00:00"))).days
+                    rows.append({
+                        "user_id": wl["user_id"], "asin": asin, "platform": platform.value,
+                        "alert_type": change["type"], "severity": _get_severity(change["type"], change.get("pct", 0)),
+                        "message": _build_message(change, new),
+                        "old_value": str(change.get("old", "")), "new_value": str(change.get("new", "")),
+                        "triggered_at": new["scraped_at"], "is_read": age_days >= 2,
+                    })
+            if rows:
+                made += _insert_alerts(db, rows)
+        if made:
+            logger.info(f"Backfilled {made} alert(s) for {asin}")
+        return made
+    except Exception as e:
+        logger.error(f"Alert backfill failed for {asin}: {e}")
         return 0
