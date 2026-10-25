@@ -11,6 +11,7 @@ Honesty rules baked in:
   * Drivers are TIMING matches ("seen 2 days before the rise"), never proof.
   * Ad activity is only ever INFERRED from sponsored placements, and says so.
 """
+import asyncio
 import math
 from datetime import date, timedelta
 from typing import Optional
@@ -289,6 +290,16 @@ async def _fire(rule: dict, ev: dict, rows: list[dict]) -> None:
     if ppc:
         drivers.append(ppc)
 
+    # Every change seen lately, not only the ones that line up with the move. If timing found nothing,
+    # show these as "recent changes" so the email never says "no change" while a coupon or title edit exists.
+    from services.scale.notify import gather_activity, build_rule_email, send_charged_async
+    activity = await asyncio.to_thread(gather_activity, rule["user_id"], m, asin, max(14, min(int(rule["window_days"]), 30)))
+    if not [d for d in drivers if not d.get("inferred")] and activity["events"]:
+        top = sorted(activity["events"], key=lambda e: IMPORTANCE.get(e["type"], 1), reverse=True)[:4]
+        drivers = [{"type": e["type"], "label": e["label"], "old_value": e["old"], "new_value": e["new"],
+                    "when": e["when"], "days_before": None, "relation": f"changed {e['when']}, inside the comparison period",
+                    "inferred": False} for e in top] + drivers
+
     title = (asin_meta(m, [asin]).get(asin) or {}).get("title") or asin
     narrative = await build_narrative(title, metric, change, drivers, ppc is not None)
     ratio = abs(change) / float(rule["threshold_pct"])
@@ -303,11 +314,9 @@ async def _fire(rule: dict, ev: dict, rows: list[dict]) -> None:
     db.table("competitor_alert_rules").update({"last_triggered_at": utcnow().isoformat()}).eq("id", rule["id"]).execute()
 
     if rule.get("notify_email"):
-        to = _user_email(rule["user_id"])
-        li = "".join(f"<li>{d['label']} ({d['relation']}{', inferred' if d['inferred'] else ''})</li>" for d in drivers)
-        await send_email(to, f"Sellsi: {msg}",
-                         f"<p><b>{title[:90]}</b></p><p>{msg} (confidence: {ev.get('confidence')}).</p>"
-                         f"<p>{narrative}</p><ul>{li}</ul>")
+        body = build_rule_email(title, asin, msg, ev.get("confidence"), narrative, drivers, activity)
+        status = await send_charged_async(rule["user_id"], m, f"Sellsi: {msg} - {title[:50]}", body, f"rule:{rule['id']}")
+        logger.info(f"[scale] rule email {rule['id']} -> {status}")
 
 
 async def run_all_rules() -> dict:

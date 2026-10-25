@@ -21,6 +21,7 @@ from typing import Optional
 from config.database import get_service_client
 from logs.logger import get_logger
 from services.scale.common import (asin_meta, latest_snapshot_map, parse_ts, q_for, tracked_rows, utcnow)
+from services.scale.notify import send_charged_async
 from services.scale.rules import _user_email, _user_is_scale, send_email
 
 logger = get_logger(__name__)
@@ -72,8 +73,8 @@ def get_settings(user_id: str, m: str) -> dict:
 
 
 def save_settings(user_id: str, m: str, p: dict) -> dict:
-    if p.get("email_mode") not in ("off", "digest"):
-        raise ValueError("Email mode must be off or digest.")
+    if p.get("email_mode") not in ("off", "digest", "instant"):
+        raise ValueError("Email mode must be off, digest or instant.")
     groups = [g for g in p.get("email_groups", []) if g in ALL_GROUPS]
     if not 0.5 <= float(p.get("min_price_pct", 2)) <= 50:
         raise ValueError("Minimum price move must be between 0.5% and 50%.")
@@ -110,6 +111,39 @@ def build_alert_rows(user_id: str, m: str, asin: str, events: list[dict], settin
     return rows
 
 
+def critical_items(rows: list[dict], settings: dict) -> list[dict]:
+    """PURE. Which of these new feed rows deserve an immediate email."""
+    from services.scale.notify import CRITICAL, INSTANT_MIN_DROP_PCT
+    wanted = set(settings.get("email_groups") or [])
+    out = []
+    for r in rows:
+        t = r.get("event_type")
+        if t not in CRITICAL or group_of("event", t) not in wanted:
+            continue
+        if t == "price_drop" and abs(r.get("change_pct") or 0) < INSTANT_MIN_DROP_PCT:
+            continue
+        out.append(r)
+    return out
+
+
+def _instant_email(user_id: str, m: str, asin: str, saved: list[dict], settings: dict) -> None:
+    """One email per listing per refresh (5 credits). Never raises. Rows that were emailed are marked so the digest skips them."""
+    try:
+        items = critical_items(saved, settings)
+        if not items:
+            return
+        from services.scale.notify import build_event_email, gather_activity, send_charged
+        title = (asin_meta(m, [asin]).get(asin) or {}).get("title") or asin
+        subject, body = build_event_email(title, asin, items, gather_activity(user_id, m, asin, 7))
+        status = send_charged(user_id, m, subject, body, f"instant:{asin}")
+        logger.info(f"[watchtower] instant email user={user_id} {m}/{asin}: {status}")
+        ids = [r["id"] for r in items if r.get("id")]
+        if status == "sent" and ids:
+            get_service_client().table("scale_alerts").update({"emailed": True}).in_("id", ids).execute()
+    except Exception as e:
+        logger.error(f"[watchtower] instant email failed {m}/{asin}: {e}")
+
+
 def fan_out_events(m: str, asin: str, events: list[dict]) -> int:
     """Never raises. Returns the number of feed items created."""
     try:
@@ -121,10 +155,13 @@ def fan_out_events(m: str, asin: str, events: list[dict]) -> int:
         for t in trackers:
             if not _user_is_scale(t["user_id"], m, cache):
                 continue
-            rows = build_alert_rows(t["user_id"], m, asin, events, get_settings(t["user_id"], m), t["tracking_since"])
+            st = get_settings(t["user_id"], m)
+            rows = build_alert_rows(t["user_id"], m, asin, events, st, t["tracking_since"])
             if rows:
-                db.table("scale_alerts").insert(rows).execute()
+                saved = db.table("scale_alerts").insert(rows).execute().data or []
                 created += len(rows)
+                if st.get("email_mode") == "instant":
+                    _instant_email(t["user_id"], m, asin, saved, st)
         return created
     except Exception as e:
         logger.error(f"[watchtower] fan_out failed {m}/{asin}: {e}")
@@ -210,8 +247,8 @@ def build_digest(items: list[dict], base_url: str = "https://sellsi.site") -> tu
 
 async def send_digests() -> dict:
     db = get_service_client()
-    prefs = db.table("watchtower_settings").select("*").eq("email_mode", "digest").execute().data or []
-    summary = {"users": len(prefs), "sent": 0, "skipped": 0, "failed": 0}
+    prefs = db.table("watchtower_settings").select("*").in_("email_mode", ["digest", "instant"]).execute().data or []
+    summary = {"users": len(prefs), "sent": 0, "skipped": 0, "failed": 0, "no_credits": 0}
     cache = {}
     for st in prefs:
         try:
@@ -232,7 +269,11 @@ async def send_digests() -> dict:
             for r in rows:
                 r["title"] = (meta.get(r["asin"]) or {}).get("title")
             subject, body = build_digest(rows)
-            ok = await send_email(_user_email(uid), subject, body)
+            status = await send_charged_async(uid, m, subject, body, f"digest:{m}")
+            if status == "no_credits":
+                summary["no_credits"] += 1        # not sent, not charged; the items stay in the feed and in tomorrow's digest
+                continue
+            ok = status == "sent"
             if ok:
                 db.table("scale_alerts").update({"emailed": True}).in_("id", [r["id"] for r in rows]).execute()
                 db.table("watchtower_settings").update({"last_digest_at": utcnow().isoformat()}) \
