@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Sellsi Visitors</title>
+<style>
+:root{--bg:#0f1115;--card:#171a21;--line:#262b36;--tx:#e8eaf0;--mut:#8b93a7;--ac:#6c8cff;--ok:#3ecf8e;--bad:#ff6b6b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.45 system-ui,sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:20px 16px}h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:26px 0 10px}
+.mut{color:var(--mut)}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:14px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}.card b{display:block;font-size:24px}
+input,select,button{font:inherit;background:#0c0e12;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+button{cursor:pointer;background:var(--ac);border-color:var(--ac);color:#fff}button.ghost{background:transparent;color:var(--tx);border-color:var(--line)}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line)}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:500;font-size:12px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}.scroll{overflow-x:auto}
+.bar{height:22px;background:var(--ac);border-radius:5px;min-width:2px}.row{display:grid;grid-template-columns:190px 1fr 90px;gap:10px;align-items:center;margin:6px 0}
+#login{max-width:340px;margin:12vh auto}
+</style></head><body><div class="wrap">
+<div id="login" hidden><h1>Visitors</h1><p class="mut">Admin password</p>
+<form onsubmit="return doLogin(event)"><input id="pw" type="password" style="width:100%;margin-bottom:8px"><button style="width:100%">Sign in</button></form><div id="lm" class="bad"></div></div>
+<div id="app" hidden>
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div><h1>Who is visiting Sellsi</h1>
+<div class="mut">First-party. No IP address or cookie stored. Bots are ignored. Country is a guess from the browser time zone.</div></div>
+<div><select id="days" onchange="load()"><option value="1">Today</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select>
+<button class="ghost" onclick="load()">Refresh</button> <button class="ghost" onclick="logout()">Sign out</button></div></div>
+<div id="msg" class="bad"></div><div class="cards" id="cards"></div>
+<h2>What visitors do (each step counts people, not clicks)</h2><div id="funnel"></div>
+<h2>Visitors per day</h2><div id="daily"></div>
+<div class="grid2"><div><h2>Where they come from</h2><div class="scroll"><table><thead><tr><th>Source</th><th>Visitors</th><th>Clicked</th><th>Signup page</th><th>Signed up</th></tr></thead><tbody id="src"></tbody></table></div></div>
+<div><h2>What they clicked</h2><div class="scroll"><table><thead><tr><th>Button</th><th>Clicks</th></tr></thead><tbody id="clk"></tbody></table></div></div>
+<div><h2>Device</h2><div class="scroll"><table><tbody id="dev"></tbody></table></div></div>
+<div><h2>Country (approx.)</h2><div class="scroll"><table><tbody id="cty"></tbody></table></div></div></div>
+</div></div>
+<script>
+const $=id=>document.getElementById(id);let T=sessionStorage.getItem('admin_token')||'';
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(p){const r=await fetch(p,{headers:{Authorization:'Bearer '+T}});if(r.status===401||r.status===403){logout();throw new Error('Session expired')}if(!r.ok)throw new Error('Error '+r.status);return r.json()}
+async function doLogin(e){e.preventDefault();try{const r=await fetch('/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('pw').value})});
+const j=await r.json().catch(()=>({}));const t=j.token||j.access_token;if(!r.ok||!t)throw new Error(j.detail||'Wrong password');T=t;sessionStorage.setItem('admin_token',t);show()}catch(x){$('lm').textContent=x.message}return false}
+function logout(){T='';sessionStorage.removeItem('admin_token');$('app').hidden=true;$('login').hidden=false}
+function show(){$('login').hidden=true;$('app').hidden=false;load()}
+const pct=(a,b)=>b?Math.round(100*a/b)+'%':'–';
+async function load(){try{$('msg').textContent='';const d=await api('/admin/analytics/data?days='+$('days').value);
+const t=d.avg_seconds==null?'–':d.avg_seconds<60?d.avg_seconds+'s':Math.floor(d.avg_seconds/60)+'m '+d.avg_seconds%60+'s';
+const top=d.funnel[0].n,last=d.funnel[4].n;
+$('cards').innerHTML=[['Visitors',d.visitors],['Online now',d.online_now],['Left within 10s',d.bounce_pct==null?'–':d.bounce_pct+'%'],['Avg time on page',t],['Visit → signup',pct(last,top)],['Accounts created',d.accounts_created==null?'–':d.accounts_created]].map(([a,b])=>`<div class="card"><span class="mut">${a}</span><b>${b}</b></div>`).join('');
+$('funnel').innerHTML=d.funnel.map((f,i)=>`<div class="row"><div>${esc(f.step)}</div><div><div class="bar" style="width:${top?Math.max(1,100*f.n/top):0}%"></div></div><div>${f.n} <span class="mut">${i?pct(f.n,top):''}</span></div></div>`).join('')+`<div class="mut" style="margin-top:6px">${d.pricing_viewers} people also opened the Pricing page.</div>`;
+const mx=Math.max(1,...d.daily.map(x=>x.visitors));$('daily').innerHTML=`<div style="display:flex;align-items:flex-end;gap:3px;height:90px">${d.daily.map(x=>`<div title="${x.day}: ${x.visitors}" style="flex:1;background:var(--ac);height:${Math.max(2,90*x.visitors/mx)}px;border-radius:3px 3px 0 0"></div>`).join('')}</div><div class="mut" style="display:flex;justify-content:space-between"><span>${d.daily[0].day}</span><span>${d.daily[d.daily.length-1].day}</span></div>`;
+$('src').innerHTML=d.sources.map(s=>`<tr><td>${esc(s.source)}</td><td>${s.visitors}</td><td>${s.clicked}</td><td>${s.opened_signup}</td><td>${s.signed_up}</td></tr>`).join('')||'<tr><td colspan=5 class="mut">No data yet</td></tr>';
+$('clk').innerHTML=d.clicks.map(c=>`<tr><td>${esc(c.label)}</td><td>${c.clicks}</td></tr>`).join('')||'<tr><td class="mut">No clicks yet</td></tr>';
+$('dev').innerHTML=d.devices.map(c=>`<tr><td>${esc(c.name)}</td><td>${c.visitors}</td><td class="mut">${pct(c.visitors,top)}</td></tr>`).join('');
+$('cty').innerHTML=d.countries.map(c=>`<tr><td>${esc(c.name)}</td><td>${c.visitors}</td><td class="mut">${pct(c.visitors,top)}</td></tr>`).join('');
+}catch(x){$('msg').textContent=x.message}}
+if(T)show();else $('login').hidden=false;
+</script></body></html>

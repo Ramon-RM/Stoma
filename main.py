@@ -16,6 +16,7 @@ from logs.logger import get_logger
 from routes import admin
 from routes import partners
 from routes import pro_intel
+from routes import analytics
 
 logger = get_logger(__name__)
 
@@ -55,6 +56,8 @@ app.include_router(admin.router)
 app.include_router(partners.public_router)
 app.include_router(partners.admin_router)
 app.include_router(pro_intel.router)
+app.include_router(analytics.public_router)   
+app.include_router(analytics.admin_router)
 
 @app.get("/health", tags=["system"])
 def health():
