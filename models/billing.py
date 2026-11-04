@@ -62,7 +62,7 @@ class PlanInfo(BaseModel):
             ),
             cls(
                 plan="scale", name="Scale",
-                price_inr=1, monthly_credits=1500, tracker_limit=90,
+                price_inr=7599, monthly_credits=1500, tracker_limit=90,
                 features=[
                     "3000 credits/month",
                     "Track up to 90 products",
