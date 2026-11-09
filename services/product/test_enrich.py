@@ -20,6 +20,16 @@ mod("logs.logger", get_logger=lambda n: L())
 sys.path.insert(0, ".")
 import enrich as E
 
+# the page's own "bought in past month" text
+H = lambda body: '<span id="productTitle">Thing</span>' + body
+assert E.extract_bought(H("<span>2K+ bought in past month</span>")) == 2000
+assert E.extract_bought(H("<span>100+&nbsp;bought in past month</span>")) == 100
+assert E.extract_bought(H("1.5K+ bought in past month")) == 1500 and E.extract_bought(H("10,000+ bought in past month")) == 10000
+assert E.extract_bought(H("nothing here")) is None and E.extract_bought(None) is None
+assert E.extract_bought("2K+ bought in past month") is None                    # no product title: not trusted
+assert E.extract_bought(H("2K+ bought in past month" + " " * 20000 + "50K+ bought in past month")) == 2000
+assert E.extract_bought(H(" " * 20000 + "50K+ bought in past month")) is None   # a carousel far below is never read
+
 # net per unit
 assert E.unit_net("IN", 649, "home_kitchen") == round(649 - 64.9 - 90 - (649 - 649/1.18), 2)
 assert E.unit_net("US", 24.98, None) == round(24.98 - 24.98*0.15 - 5.0, 2)
@@ -63,11 +73,17 @@ async def run():
     E._score = lambda m, p: (61.5, "medium")
     E._write = lambda m, p: written.append(p)
     out = await E.enrich("US", ["b000000001", "B000000002", "B000000003", "ZZZ", "B000000099", "B000000001"], "u1")
-    assert sorted(scraped) == ["B000000001", "B000000002"], scraped          # unknown asin and enriched asin not scraped
+    assert sorted(scraped) == ["B000000001", "B000000002", "B000000002"], scraped  # empty page is retried once; unknown and enriched asins are not scraped
     assert len(written) == 1 and written[0]["asin"] == "B000000001"           # empty page never saved
     by = {i["asin"]: i for i in out["items"]}
     assert by["B000000001"]["bsr"] == 700 and by["B000000001"]["seller_type"] == "FBA" and by["B000000001"]["seller_count"] == 4
     assert by["B000000001"]["opportunity_score"] == 61.5
+    # a figure read from the page is shown straight away even when nothing is stored
+    E._scrape = lambda m, a: _async({"price": 25, "bsr": 800, "bought_past_month": 3000}) if a == "B000000002" else _async(None)
+    cache["B000000002"]["bsr"] = None
+    out2 = await E.enrich("US", ["B000000002"], "u9")
+    i2 = out2["items"][0]
+    assert (i2["sales_low"], i2["sales_high"], i2["sales_source"]) == (3000, 3000, "amazon"), i2
     assert by["B000000002"]["enriched"] is False and "B000000099" not in by
     assert out["scraped"] == 1
     # cap
@@ -78,5 +94,7 @@ async def run():
         await E.enrich("US", list(cache2), "u2"); assert False
     except HTTPException as e:
         assert e.status_code == 429
+async def _async(v):
+    return v
 asyncio.run(run())
 print("enrich tests OK")

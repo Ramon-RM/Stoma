@@ -44,10 +44,39 @@ from logs.logger import get_logger
 logger = get_logger(__name__)
 
 MAX_PER_CALL = 20
-ENRICH_DAILY_CAP = 400          # fresh product-page scrapes per user per day
-SCRAPE_CONCURRENCY = 6
-SCRAPE_TIMEOUT_S = 60
+ENRICH_DAILY_CAP = 400          # fresh product-page scrapes per user per day (each one costs a page fetch)
+GLOBAL_SCRAPE_LIMIT = 12        # product pages fetched at the same time across ALL users (protects the scraping budget)
+SCRAPE_TIMEOUT_S = 30           # one slow page must not hold the rest up
 ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
+_BOUGHT_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*([KkMm])?\+?\s*(?:&nbsp;|\s)*bought\s+in\s+past\s+month", re.I)
+_sem: Optional[asyncio.Semaphore] = None
+
+
+def _global_sem() -> asyncio.Semaphore:
+    global _sem
+    if _sem is None:
+        _sem = asyncio.Semaphore(GLOBAL_SCRAPE_LIMIT)
+    return _sem
+
+
+def extract_bought(html: Optional[str]) -> Optional[int]:
+    """Amazon's own "2K+ bought in past month" text, read straight from the page. 2K+ -> 2000, 100+ -> 100. None if absent."""
+    if not html:
+        return None
+    # Only the badge near the product's own title counts. Related-product carousels further down the page
+    # print the same words for other products, and must never be read as this product's figure.
+    i = html.find("productTitle")
+    if i < 0:
+        return None
+    m = _BOUGHT_RE.search(html[i:i + 9000])
+    if not m:
+        return None
+    try:
+        n = float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    n *= {"k": 1_000, "m": 1_000_000}.get((m.group(2) or "").lower(), 1)
+    return int(n) if n > 0 else None
 
 
 # ── Net per unit ─────────────────────────────────────────────────────────────
@@ -124,6 +153,7 @@ def _shape_into(p: dict, market: str, bought: Optional[int], fits: Optional[dict
     p["seller_type"] = seller_type(p)
     p["net_per_unit"] = unit_net(market, p.get("price"), p.get("category"))
     p["sales_low"] = p["sales_high"] = p["sales_source"] = p["sales_note"] = None
+    bought = bought or p.get("_bought")       # figure read from the page a moment ago (not stored on the row)
 
     if bought:
         p["sales_low"] = p["sales_high"] = int(bought)
@@ -166,18 +196,29 @@ def _cache_rows(market: str, asins: list[str]) -> dict[str, dict]:
     return {r["asin"]: r for r in (q.execute().data or [])}
 
 
+def _with_bought(raw: Optional[dict], html: Optional[str]) -> Optional[dict]:
+    """Make sure the page's own 'bought in past month' figure is on the result, even if the parser did not pick it up."""
+    if raw is not None and not raw.get("bought_past_month"):
+        b = extract_bought(html)
+        if b:
+            raw["bought_past_month"] = b
+    return raw
+
+
 async def _scrape(market: str, asin: str) -> Optional[dict]:
     if market == "IN":
         from services.scraper.brightdata_client import scrape_amazon_product
         from services.scraper.amazon_scraper import parse_product_page
         html = await scrape_amazon_product(asin)
-        return parse_product_page(html, asin) if html else None
+        raw = parse_product_page(html, asin) if html else None
+        return _with_bought(raw, html)
     from config.global_constants import Marketplace
     from services.scraper.global_brightdata_client import scrape_global_amazon_product
     from services.scraper.global_amazon_scraper import parse_product_page
     mp = Marketplace(market)
     html = await scrape_global_amazon_product(asin, mp)
-    return parse_product_page(html, asin, mp) if html else None
+    raw = parse_product_page(html, asin, mp) if html else None
+    return _with_bought(raw, html)
 
 
 def _score(market: str, p: dict) -> tuple[float, str]:
@@ -233,21 +274,27 @@ async def enrich(market: str, asins: list[str], user_id: str) -> dict:
     need = [a for a in clean if not known[a].get("bsr")]
     _check_cap(user_id, len(need))
 
-    sem = asyncio.Semaphore(SCRAPE_CONCURRENCY)
-
     async def one(a: str):
-        async with sem:
+        for attempt in (1, 2):
             try:
-                return a, await asyncio.wait_for(_scrape(market, a), SCRAPE_TIMEOUT_S)
-            except Exception as e:
+                async with _global_sem():
+                    raw = await asyncio.wait_for(_scrape(market, a), SCRAPE_TIMEOUT_S)
+            except Exception as e:                      # timeout or fetch error: do not retry, move on
                 logger.warning(f"[enrich {market}] {a} failed: {e}")
                 return a, None
+            if raw and (raw.get("price") or raw.get("bsr")):
+                return a, raw
+            logger.warning(f"[enrich {market}] {a} came back empty (try {attempt})")
+        return a, None
 
     scraped = 0
     _, _, record_point = _sales_tools()
+    bought_now: dict[str, int] = {}
     for a, raw in await asyncio.gather(*[one(a) for a in need]):
         if not raw or not (raw.get("price") or raw.get("bsr")):
             continue                                   # empty page: never overwrite good data
+        if raw.get("bought_past_month"):
+            bought_now[a] = int(raw["bought_past_month"])
         merged = {**known[a], **{k: v for k, v in raw.items() if v not in (None, "", [], {}, 0)}}
         merged["estimated_monthly_revenue"] = known[a].get("est_monthly_revenue")
         merged["opportunity_score"], merged["competition_level"] = _score(market, merged)
@@ -260,6 +307,8 @@ async def enrich(market: str, asins: list[str], user_id: str) -> dict:
                          raw["bought_past_month"], "server")
         known[a] = merged
         scraped += 1
+    for a, b in bought_now.items():
+        known[a] = {**known[a], "_bought": b}          # shown now; saved for later by record_point when the sales module is installed
 
     rows = [known[a] for a in clean]
     decorate(market, rows)
