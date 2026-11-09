@@ -70,6 +70,10 @@ async def search_products(request: ProductSearchRequest) -> ProductSearchRespons
     start         = (request.page - 1) * page_size
     page_products = products[start: start + page_size]
 
+    if platform == Platform.AMAZON:
+        from services.product.enrich import decorate   # adds category/seller/net/sales fields, no scraping
+        decorate("IN", page_products)
+
     est_search_volume = estimate_search_volume(keyword, len(products))
 
     market_overview = _build_market_overview(keyword, platform, products, est_search_volume)
@@ -358,6 +362,14 @@ def _dict_to_product_result(p):
         competition_level=p.get("competition_level"),
         estimated_monthly_revenue=p.get("estimated_monthly_revenue"),
         estimated_monthly_sales=p.get("estimated_monthly_sales"),
+        enriched=p.get("enriched", False),
+        category_label=p.get("category_label"),
+        seller_type=p.get("seller_type"),
+        net_per_unit=p.get("net_per_unit"),
+        sales_low=p.get("sales_low"),
+        sales_high=p.get("sales_high"),
+        sales_source=p.get("sales_source"),
+        sales_note=p.get("sales_note"),
     )
 
 

@@ -15,8 +15,10 @@ from services.billing.credit_manager import check_credits, deduct_credits
 from services.product.finder import search_products, get_product_detail
 from config.constants import CreditCost, Platform
 from models.product import (
-    ProductSearchRequest, ProductSearchResponse, ProductDetail
+    ProductSearchRequest, ProductSearchResponse, ProductDetail,
+    EnrichRequest, EnrichResponse,
 )
+from services.product.enrich import enrich as enrich_asins
 from logs.logger import get_logger
 
 logger = get_logger(__name__)
@@ -63,6 +65,20 @@ async def search(
         logger.info(f"No results for '{body.keyword}' — not deducting credits")
 
     return result
+
+
+@router.post("/enrich", response_model=EnrichResponse)
+async def enrich(
+    body: EnrichRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Reads the product pages for up to 20 ASINs from the user's search and returns
+    rank, category, seller count, seller type, net per unit and sales.
+    No extra credits (part of the 5-credit search). Only ASINs already in the
+    search cache are accepted, and there is a per-user daily cap on fresh scrapes.
+    """
+    return await enrich_asins("IN", body.asins, current_user["id"])
 
 
 @router.get("/trending", response_model=list)

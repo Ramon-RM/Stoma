@@ -89,6 +89,16 @@ class ProductResult(BaseModel):
     # NEW — powered by sales_estimator.py
     estimated_monthly_revenue: Optional[float] = None
     estimated_monthly_sales: Optional[int] = None
+    # NEW — Jungle-Scout-style columns, filled by services/product/enrich.py.
+    # None means "we don't have it", never "zero".
+    enriched: bool = False                    # True once the product page has been read (rank known)
+    category_label: Optional[str] = None
+    seller_type: Optional[str] = None         # "AMZ" | "FBA" | "FBM"
+    net_per_unit: Optional[float] = None      # price - tax - referral - est. FBA fee, before product cost
+    sales_low: Optional[int] = None           # monthly units. Equal to sales_high for Amazon's own figure
+    sales_high: Optional[int] = None
+    sales_source: Optional[str] = None        # "amazon" | "estimate"
+    sales_note: Optional[str] = None
 
 
 class ProductDetail(BaseModel):
@@ -162,6 +172,32 @@ class MarketOverview(BaseModel):
     # NEW fields for dashboard summary row
     est_search_volume: int = 0
     avg_monthly_revenue: float = 0.0
+
+
+class EnrichRequest(BaseModel):
+    asins: list[str] = Field(..., min_length=1, max_length=20)
+
+
+class EnrichedItem(BaseModel):
+    asin: str
+    enriched: bool = False
+    brand: Optional[str] = None
+    category_label: Optional[str] = None
+    bsr: Optional[int] = None
+    seller_count: Optional[int] = None
+    seller_type: Optional[str] = None
+    net_per_unit: Optional[float] = None
+    sales_low: Optional[int] = None
+    sales_high: Optional[int] = None
+    sales_source: Optional[str] = None
+    sales_note: Optional[str] = None
+    opportunity_score: Optional[float] = None
+    competition_level: Optional[str] = None
+
+
+class EnrichResponse(BaseModel):
+    items: list[EnrichedItem]
+    scraped: int = 0
 
 
 class ProductSearchResponse(BaseModel):
