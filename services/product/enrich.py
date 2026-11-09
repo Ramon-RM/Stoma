@@ -31,6 +31,7 @@ seller's own product cost, and the fee is an estimate: label it that way.
 """
 
 import asyncio
+import os
 import re
 import time
 from typing import Optional
@@ -44,9 +45,17 @@ from logs.logger import get_logger
 logger = get_logger(__name__)
 
 MAX_PER_CALL = 20
-ENRICH_DAILY_CAP = 400          # fresh product-page scrapes per user per day (each one costs a page fetch)
-GLOBAL_SCRAPE_LIMIT = 12        # product pages fetched at the same time across ALL users (protects the scraping budget)
-SCRAPE_TIMEOUT_S = 30           # one slow page must not hold the rest up
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, default)))
+    except ValueError:
+        return default
+
+
+# All three can be changed in Render -> Environment without touching the code.
+ENRICH_DAILY_CAP = _env_int("ENRICH_DAILY_CAP", 400)          # fresh product-page fetches per user per day (each one costs money)
+GLOBAL_SCRAPE_LIMIT = _env_int("ENRICH_CONCURRENCY", 12)      # product pages fetched at the same time across ALL users
+SCRAPE_TIMEOUT_S = _env_int("ENRICH_TIMEOUT_S", 45)           # give up on one page after this many seconds
 ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
 _BOUGHT_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*([KkMm])?\+?\s*(?:&nbsp;|\s)*bought\s+in\s+past\s+month", re.I)
 _sem: Optional[asyncio.Semaphore] = None
@@ -276,18 +285,23 @@ async def enrich(market: str, asins: list[str], user_id: str) -> dict:
 
     async def one(a: str):
         for attempt in (1, 2):
+            t0 = time.time()
             try:
                 async with _global_sem():
+                    t0 = time.time()
                     raw = await asyncio.wait_for(_scrape(market, a), SCRAPE_TIMEOUT_S)
             except Exception as e:                      # timeout or fetch error: do not retry, move on
-                logger.warning(f"[enrich {market}] {a} failed: {e}")
+                logger.warning(f"[enrich {market}] {a} failed after {time.time() - t0:.1f}s: {type(e).__name__} {e}")
                 return a, None
+            took = time.time() - t0
             if raw and (raw.get("price") or raw.get("bsr")):
+                logger.info(f"[enrich {market}] {a} ok in {took:.1f}s bsr={raw.get('bsr')} bought={raw.get('bought_past_month')}")
                 return a, raw
-            logger.warning(f"[enrich {market}] {a} came back empty (try {attempt})")
+            logger.warning(f"[enrich {market}] {a} came back empty in {took:.1f}s (try {attempt})")
         return a, None
 
     scraped = 0
+    t_batch = time.time()
     _, _, record_point = _sales_tools()
     bought_now: dict[str, int] = {}
     for a, raw in await asyncio.gather(*[one(a) for a in need]):
@@ -310,6 +324,7 @@ async def enrich(market: str, asins: list[str], user_id: str) -> dict:
     for a, b in bought_now.items():
         known[a] = {**known[a], "_bought": b}          # shown now; saved for later by record_point when the sales module is installed
 
+    logger.info(f"[enrich {market}] batch of {len(clean)}: fetched {len(need)}, read {scraped}, with Amazon sales figure {len(bought_now)}, took {time.time() - t_batch:.1f}s")
     rows = [known[a] for a in clean]
     decorate(market, rows)
     items = [{
