@@ -37,8 +37,8 @@ class Plan(str, Enum):
 PLAN_PRICE_INR: dict[Plan, int] = {
     Plan.STARTER: 499,
     Plan.GROWTH:  799,
-    Plan.PRO:     1,
-    Plan.SCALE:   1,
+    Plan.PRO:     1299,
+    Plan.SCALE:   7599,
 }
 
 # Credits issued at the start of each billing month
