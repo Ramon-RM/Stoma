@@ -1,7 +1,7 @@
 """
 routes/partners.py
 ------------------------------------------------------------------------------
-NEW FILE (additive). Referral partners, signup attribution and coupon codes.
+Referral partners, signup attribution and coupon codes.
 
 PUBLIC (needs a logged-in user)
   POST /attribution/claim    called once by the frontend after signup: records WHERE this user came from
@@ -41,7 +41,7 @@ KINDS = ("youtuber", "agency", "teacher", "own_channel", "other")
 Kind = Literal["youtuber", "agency", "teacher", "own_channel", "other"]
 Market = Literal["IN", "US", "GB"]
 KIND_PREFIX = {"youtuber": "YT", "agency": "AG", "teacher": "TCH", "own_channel": "OWN", "other": "REF"}
-INDIA_MONTHLY_INR = {"growth": 499, "pro": 1299, "scale": 1999}      # same as your billing page
+INDIA_MONTHLY_INR = {"growth": 799, "pro": 1299, "scale": 7599}      # same as your billing page (constants.py)
 CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{2,23}$")
 
 
@@ -309,7 +309,7 @@ class RedeemBody(BaseModel):
 @public_router.get("/version")
 def redeem_version():
     """Open /attribution/version in a browser: if you see this JSON, the server is running the paid-only rule."""
-    return {"redeem_rule": "paid-only-v2", "india": "verified Razorpay subscription", "us_uk": "Paddle purchase"}
+    return {"redeem_rule": "paid-only-v2", "india": "verified PayU or Razorpay payment", "us_uk": "Paddle purchase"}
 
 
 @public_router.post("/redeem")
@@ -351,9 +351,12 @@ def _has_paid_plan(db, uid: str, market: str) -> bool:
     US/UK : a Paddle purchase in that market (global_credit_transactions action 'paddle_plan_purchase')."""
     try:
         if market == "IN":
-            rows = (db.table("subscriptions").select("razorpay_payment_id,status")
+            rows = (db.table("subscriptions").select("razorpay_payment_id,payu_txnid,status")
                     .eq("user_id", uid).eq("status", "active").limit(20).execute().data or [])
-            paid = any(r.get("razorpay_payment_id") for r in rows)
+            paid = any(r.get("razorpay_payment_id") or r.get("payu_txnid") for r in rows)
+            if not paid:                                        # PayU: a payment the backend verified
+                paid = bool(db.table("payu_transactions").select("txnid").eq("user_id", uid)
+                            .eq("status", "success").limit(1).execute().data)
             logger.info(f"[partners] paid-check v2 IN user={uid} verified_subscriptions={len(rows)} -> {paid}")
             return paid
         rows = (db.table("global_credit_transactions").select("action")
@@ -433,6 +436,11 @@ def partners_data(_: None = Depends(require_admin)):
                     _note(r["user_id"], r.get("created_at"))
         except Exception as e:
             logger.warning(f"[partners] could not read subscription dates: {e}")
+        try:                                                    # India, PayU payments
+            for r in db.table("payu_transactions").select("user_id,created_at,activated_at").in_("user_id", chunk).eq("status", "success").execute().data or []:
+                _note(r["user_id"], r.get("activated_at") or r.get("created_at"))
+        except Exception as e:
+            logger.warning(f"[partners] could not read PayU payment dates: {e}")
         try:
             for r in db.table("global_credit_transactions").select("user_id,created_at").in_("user_id", chunk).eq("action", "paddle_plan_purchase").execute().data or []:
                 _note(r["user_id"], r.get("created_at"))

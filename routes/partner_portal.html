@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Sellsi Creator Dashboard</title>
+<style>
+:root{--bg:#0f1115;--card:#171a21;--line:#262b36;--tx:#e8eaf0;--mut:#8b93a7;--ac:#6c8cff;--ok:#3ecf8e;--bad:#ff6b6b;--warn:#f5b84b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.45 system-ui,sans-serif}
+.wrap{max-width:1200px;margin:0 auto;padding:20px 16px}h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 6px}
+.mut{color:var(--mut)}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:14px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}.card b{display:block;font-size:22px}.card small{color:var(--mut)}
+input,button{font:inherit;background:#0c0e12;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+button{cursor:pointer;background:var(--ac);border-color:var(--ac);color:#fff}button.ghost{background:transparent;color:var(--tx);border-color:var(--line)}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line)}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mut);font-weight:500;font-size:12px}
+td.n,th.n{text-align:right}tr.now td{background:#1b2030}
+.pill{padding:2px 8px;border-radius:99px;font-size:12px;background:#222838}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+code{background:#0c0e12;padding:2px 6px;border-radius:6px}.top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap}
+#login{max-width:340px;margin:12vh auto}#login input{width:100%;margin-bottom:8px}.badge{background:#3a2d12;color:var(--warn);border-radius:6px;padding:2px 8px;font-size:12px}
+.help{color:var(--mut);font-size:12.5px;margin:0 0 8px}.z{color:#4a5166}
+</style></head><body><div class="wrap">
+
+<div id="login" hidden>
+  <h1>Creator dashboard</h1><p class="mut">Sign in with the partner code and password we gave you.</p>
+  <form onsubmit="return doLogin(event)">
+    <input id="lc" placeholder="Partner code (e.g. YT-RAHUL)" autocomplete="username" autocapitalize="characters" required>
+    <input id="lp" type="password" placeholder="Password" autocomplete="current-password" required>
+    <button style="width:100%">Sign in</button>
+  </form><div id="lm" class="bad" style="margin-top:8px"></div>
+</div>
+
+<div id="app" hidden>
+  <div class="top"><div><h1><span id="nm"></span> <span id="adm" class="badge" hidden>Admin view · no password needed</span></h1>
+    <div class="mut">Code <code id="cd"></code> · <span id="rules"></span></div>
+    <div class="mut" style="margin-top:4px">Your link: <code id="lk"></code> <button class="ghost" onclick="copyLink()">Copy link</button></div></div>
+    <div><button class="ghost" onclick="load()">Refresh</button> <button class="ghost" id="out" onclick="logout()">Sign out</button></div></div>
+  <div id="msg" class="bad"></div>
+  <div class="cards" id="cards"></div>
+
+  <h2>Month by month</h2>
+  <p class="help">Everything is counted in Indian time (IST) calendar months. <b>Link signups</b> = new accounts that came through your link. <b>Code uses</b> = people who typed your code.
+  <b>Payments</b> = real payments from people you brought; split into customers who <b>joined that same month</b> and customers who <b>joined in earlier months</b> (their repeat payment).</p>
+  <div class="scroll"><table><thead><tr><th>Month</th><th class="n">Link signups</th><th class="n">Code uses</th><th class="n">Payments</th><th class="n">From this month's joiners</th><th class="n">From earlier months</th><th class="n">First / repeat</th><th class="a n" hidden>Customer paid</th><th class="n">You earned</th><th class="n">Paid to you</th><th class="n">Due</th><th class="a" hidden></th></tr></thead><tbody id="mo"></tbody></table></div>
+
+  <h2>Who came when, and when they paid</h2>
+  <p class="help">Each row is the month people joined. Each column is the month they paid. Example: row Nov, column Dec = payments made in December by people who joined in November.</p>
+  <div class="scroll"><table id="coh"></table></div>
+
+  <h2>Your customers</h2>
+  <p class="help" id="chelp">Emails are partly hidden for privacy.</p>
+  <div class="scroll"><table><thead><tr><th>Customer</th><th>Came via</th><th>Joined</th><th>Plan</th><th class="n">Payments</th><th>First paid</th><th>Last paid</th><th class="n">You earned</th><th>Next payment earns</th></tr></thead><tbody id="cu"></tbody></table></div>
+</div></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const qs=new URLSearchParams(location.search),VIEW=(qs.get('view')||'').toUpperCase();
+let T=VIEW?(sessionStorage.getItem('admin_token')||''):(sessionStorage.getItem('partner_token')||''),D=null;
+const cur=m=>Object.entries(m||{}).filter(([,v])=>v).map(([c,v])=>(c==='INR'?'₹':c==='USD'?'$':c==='GBP'?'£':c+' ')+Number(v).toLocaleString('en-IN',{maximumFractionDigits:2})).join(' + ')||'<span class="z">—</span>';
+const num=n=>n?n:'<span class="z">0</span>';
+const MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const lab=k=>{const[y,m]=k.split('-');return MN[+m-1]+' '+y};
+async function api(path,opt={}){const r=await fetch(path,{...opt,headers:{'Content-Type':'application/json',...(T?{Authorization:'Bearer '+T}:{})}});
+ const j=await r.json().catch(()=>({}));
+ if(r.status===401||r.status===403){if(VIEW){throw new Error('Admin session ended. Sign in at /admin/partners/ and open this partner again.')}logout();throw new Error(j.detail||'Signed out')}
+ if(!r.ok)throw new Error(j.detail||('Error '+r.status));return j}
+async function doLogin(e){e.preventDefault();$('lm').textContent='';
+ try{const j=await api('/partner/api/login',{method:'POST',body:JSON.stringify({code:$('lc').value,password:$('lp').value})});
+  T=j.token;sessionStorage.setItem('partner_token',T);$('lp').value='';show()}catch(x){$('lm').textContent=x.message}return false}
+function logout(){if(VIEW){location.href='/admin/partners/';return}T='';sessionStorage.removeItem('partner_token');$('app').hidden=true;$('login').hidden=false}
+function show(){$('login').hidden=true;$('app').hidden=false;load()}
+function copyLink(){navigator.clipboard&&navigator.clipboard.writeText(D.partner.link);$('msg').innerHTML='<span class="ok">Link copied</span>'}
+async function load(){
+ try{$('msg').textContent='';D=await api(VIEW?'/admin/partners/portal/'+encodeURIComponent(VIEW):'/partner/api/me');render()}
+ catch(x){$('msg').textContent=x.message}}
+function render(){
+ const d=D,A=d.admin,p=d.partner,t=d.totals,m=t.this_month;
+ $('nm').textContent=p.name||p.code;$('cd').textContent=p.code;$('lk').textContent=p.link;
+ $('rules').textContent=p.first_pct+'% of a customer\'s first payment, '+p.recurring_pct+'% of every payment after that'+(d.rules.recurring_months?' (up to '+d.rules.recurring_months+' months)':'');
+ $('adm').hidden=!A;$('out').textContent=A?'← Back to partners':'Sign out';
+ document.querySelectorAll('.a').forEach(e=>e.hidden=!A);
+ $('chelp').textContent=A?'Full emails (admin view). The creator sees them partly hidden.':'Emails are partly hidden for privacy.';
+ $('cards').innerHTML=[
+  ['Link signups · '+lab(d.month),m.link_signups!==undefined?m.link_signups:(d.monthly.find(x=>x.month===d.month)||{}).link_signups,'all time '+t.link_signups],
+  ['Code uses · '+lab(d.month),(d.monthly.find(x=>x.month===d.month)||{}).code_uses,'all time '+t.code_uses],
+  ['Payments · '+lab(d.month),m.payments,m.paying_users+' paying customers'],
+  ['You earned · '+lab(d.month),cur(m.earned),'due '+cur(m.due)],
+  ['Total due to you',cur(t.due_all),'all unpaid months'],
+  ['Customers',t.referred,t.paying+' have paid'],
+  ['Lifetime earned',cur(t.lifetime_earned),'']
+ ].map(([a,b,c])=>'<div class="card"><span class="mut">'+a+'</span><b>'+(b??0)+'</b><small>'+c+'</small></div>').join('');
+ $('mo').innerHTML=d.monthly.map(x=>'<tr'+(x.month===d.month?' class="now"':'')+'><td>'+lab(x.month)+(x.month===d.month?' <span class="pill">now</span>':'')+'</td><td class="n">'+num(x.link_signups)+'</td><td class="n">'+num(x.code_uses)+'</td><td class="n">'+num(x.payments)+'</td><td class="n">'+num(x.from_joiners_this_month)+'</td><td class="n">'+(x.from_earlier_months?'<span class="ok">'+x.from_earlier_months+'</span>':'<span class="z">0</span>')+'</td><td class="n">'+x.first_payments+' / '+x.repeat_payments+'</td>'
+  +(A?'<td class="n">'+cur(x.revenue)+'</td>':'')+'<td class="n">'+cur(x.earned)+'</td><td class="n">'+cur(x.paid)+'</td><td class="n">'+(Object.keys(x.due||{}).length?'<b>'+cur(x.due)+'</b>':(x.earned&&Object.keys(x.earned).length?'<span class="ok">settled</span>':'<span class="z">—</span>'))+'</td>'
+  +(A?'<td>'+(Object.keys(x.due||{}).length?'<button class="ghost" onclick="payout(\''+esc(p.code)+'\',\''+x.month+'\','+esc(JSON.stringify(cur(x.due).replace(/<[^>]+>/g,'')))+')">Mark paid</button>':'')+'</td>':'')+'</tr>').join('');
+ // cohort matrix
+ const cols=[...new Set(d.cohorts.flatMap(c=>Object.keys(c.by_month)).concat(d.cohorts.map(c=>c.month)))].sort();
+ $('coh').innerHTML=d.cohorts.length?'<thead><tr><th>Joined in</th><th class="n">People</th><th class="n">Paid so far</th>'+cols.map(k=>'<th class="n">Paid in '+lab(k)+'</th>').join('')+'</tr></thead><tbody>'
+  +d.cohorts.map(c=>'<tr><td>'+lab(c.month)+'</td><td class="n">'+c.joined+' <span class="mut">('+c.via_link+' link, '+c.via_code+' code)</span></td><td class="n">'+num(c.paying_users)+'</td>'
+   +cols.map(k=>{const v=c.by_month[k];return '<td class="n" '+(v?'title="You earned '+esc(cur(v.earned).replace(/<[^>]+>/g,''))+'"':'')+'>'+(v?'<b'+(k===c.month?'':' class="ok"')+'>'+v.payments+'</b>':'<span class="z">·</span>')+'</td>'}).join('')+'</tr>').join('')+'</tbody>'
+  :'<tbody><tr><td class="mut">No signups yet.</td></tr></tbody>';
+ $('cu').innerHTML=d.customers.map(u=>'<tr><td>'+esc(u.email)+'</td><td><span class="pill">'+(u.via==='link'?'link':'code')+'</span></td><td>'+lab(u.joined_month)+'</td><td>'+esc(u.plan||'free')+'</td><td class="n">'+num(u.payments)+'</td><td>'+esc(u.first_paid_at||'—')+'</td><td>'+esc(u.last_paid_at||'—')+'</td><td class="n">'+cur(u.lifetime)+'</td><td>'+(u.capped?'cap reached':u.next_pct+'%')+'</td></tr>').join('')||'<tr><td colspan="9" class="mut">No customers yet. Share your link!</td></tr>';
+}
+async function payout(code,month,txt){if(!confirm('Mark '+txt+' as paid to '+code+' for '+month+'? Due resets to 0 for that month.'))return;
+ try{await api('/admin/partners/commissions/payout',{method:'POST',body:JSON.stringify({code,month})});load()}catch(x){$('msg').textContent=x.message}}
+if(VIEW){if(!T){$('login').hidden=true;$('app').hidden=false;$('msg').textContent='Sign in as admin first at /admin/partners/ , then click this partner.'}else show()}
+else if(T)show();else $('login').hidden=false;
+</script></body></html>
